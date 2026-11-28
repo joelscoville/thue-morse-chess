@@ -1,0 +1,326 @@
+// Position evaluation and search, shared by the bot, game review and the
+// opening analysis tool.
+//
+// Scores are in centipawns from White's point of view. The search is plain
+// alpha-beta, except that whose turn it is comes from the Thue–Morse order
+// (sideAt), not from alternating: a side with two moves in a row maximises
+// (or minimises) twice.
+
+import { legalMoves, makeMove, sideAt, isInCheck } from './engine.js';
+
+// Knights are rated above bishops: with double moves a knight's forks and
+// short hops land more often.
+export const VALUE = { p: 100, n: 380, b: 330, r: 500, q: 900, k: 0 };
+export const MATE = 1_000_000;
+const MATE_ZONE = MATE - 10_000;
+const Q_DEPTH = 8;
+
+// Piece-square tables (the "simplified evaluation function"), White's view,
+// index 0 = a8.
+const PST = {
+  p: [0, 0, 0, 0, 0, 0, 0, 0, 50, 50, 50, 50, 50, 50, 50, 50, 10, 10, 20, 30, 30, 20, 10, 10,
+    5, 5, 10, 25, 25, 10, 5, 5, 0, 0, 0, 20, 20, 0, 0, 0, 5, -5, -10, 0, 0, -10, -5, 5,
+    5, 10, 10, -20, -20, 10, 10, 5, 0, 0, 0, 0, 0, 0, 0, 0],
+  n: [-50, -40, -30, -30, -30, -30, -40, -50, -40, -20, 0, 0, 0, 0, -20, -40, -30, 0, 10, 15, 15, 10, 0, -30,
+    -30, 5, 15, 20, 20, 15, 5, -30, -30, 0, 15, 20, 20, 15, 0, -30, -30, 5, 10, 15, 15, 10, 5, -30,
+    -40, -20, 0, 5, 5, 0, -20, -40, -50, -40, -30, -30, -30, -30, -40, -50],
+  b: [-20, -10, -10, -10, -10, -10, -10, -20, -10, 0, 0, 0, 0, 0, 0, -10, -10, 0, 5, 10, 10, 5, 0, -10,
+    -10, 5, 5, 10, 10, 5, 5, -10, -10, 0, 10, 10, 10, 10, 0, -10, -10, 10, 10, 10, 10, 10, 10, -10,
+    -10, 5, 0, 0, 0, 0, 5, -10, -20, -10, -10, -10, -10, -10, -10, -20],
+  r: [0, 0, 0, 0, 0, 0, 0, 0, 5, 10, 10, 10, 10, 10, 10, 5, -5, 0, 0, 0, 0, 0, 0, -5,
+    -5, 0, 0, 0, 0, 0, 0, -5, -5, 0, 0, 0, 0, 0, 0, -5, -5, 0, 0, 0, 0, 0, 0, -5,
+    -5, 0, 0, 0, 0, 0, 0, -5, 0, 0, 0, 5, 5, 0, 0, 0],
+  q: [-20, -10, -10, -5, -5, -10, -10, -20, -10, 0, 0, 0, 0, 0, 0, -10, -10, 0, 5, 5, 5, 5, 0, -10,
+    -5, 0, 5, 5, 5, 5, 0, -5, 0, 0, 5, 5, 5, 5, 0, -5, -10, 5, 5, 5, 5, 5, 0, -10,
+    -10, 0, 5, 0, 0, 0, 0, -10, -20, -10, -10, -5, -5, -10, -10, -20],
+  k: [-30, -40, -40, -50, -50, -40, -40, -30, -30, -40, -40, -50, -50, -40, -40, -30,
+    -30, -40, -40, -50, -50, -40, -40, -30, -30, -40, -40, -50, -50, -40, -40, -30,
+    -20, -30, -30, -40, -40, -30, -30, -20, -10, -20, -20, -20, -20, -20, -20, -10,
+    20, 20, 0, 0, 0, 0, 20, 20, 20, 30, 10, 0, 0, 10, 30, 20],
+};
+
+export function evaluate(state) {
+  if (state.winner) return terminalScore(state);
+  let score = 0;
+  state.board.forEach((p, i) => {
+    if (!p) return;
+    const t = p[1];
+    if (p[0] === 'w') score += VALUE[t] + PST[t][i];
+    else score -= VALUE[t] + PST[t][(7 - (i >> 3)) * 8 + (i & 7)]; // mirror the square
+  });
+  return score;
+}
+
+// Faster wins score higher: MATE minus the ply the game ended on.
+function terminalScore(state) {
+  if (state.winner === 'draw') return 0;
+  return state.winner === 'w' ? MATE - state.ply : -(MATE - state.ply);
+}
+
+export const isMateScore = (score) => Math.abs(score) > MATE_ZONE;
+
+// Plies from `ply` until the game ends, for a mate score.
+export const pliesToMate = (score, ply) => MATE - Math.abs(score) - ply;
+
+// ---------- Search ----------
+
+const EXACT = 0, LOWER = 1, UPPER = 2;
+const TT_MAX = 1_000_000;
+const TIMEOUT = Symbol('timeout');
+
+const sameMove = (a, b) => !!a && !!b && a.from === b.from && a.to === b.to;
+
+function captureScore(m) {
+  if (!m.captured) return 0;
+  if (m.captured[1] === 'k') return MATE;
+  return VALUE[m.captured[1]] * 10 - VALUE[m.piece[1]] / 10;
+}
+
+function keyOf(st) {
+  // The ply is part of the key: the same board with a different ply can have
+  // a different side to move, and a different run of moves ahead.
+  const c = st.castle;
+  return st.board.map((p) => p || '..').join('') + st.ply +
+    (c.w.k ? 'K' : '') + (c.w.q ? 'Q' : '') + (c.b.k ? 'k' : '') + (c.b.q ? 'q' : '') +
+    (st.ep ? st.ep.sq + st.ep.side : '-');
+}
+
+class Searcher {
+  constructor(deadline, qDepth = Q_DEPTH) {
+    this.deadline = deadline;
+    this.qDepth = qDepth;
+    this.nodes = 0;
+    this.tt = new Map();
+    this.killers = [];
+  }
+
+  tick() {
+    if (++this.nodes % 2048 === 0 && Date.now() > this.deadline) throw TIMEOUT;
+  }
+
+  // Extends the search past the depth limit through captures (and promotions),
+  // so a leaf is less likely to be scored halfway through an exchange. The side
+  // to move may "stand pat" on the static score instead of capturing, except
+  // when in check: then standing still is not a real option, so every legal
+  // move is searched. Capped at `qDepth` plies.
+  quiesce(st, alpha, beta, depth) {
+    this.tick();
+    const stand = evaluate(st);
+    if (st.winner || depth === 0) return stand;
+    const side = sideAt(st.ply);
+    const max = side === 'w';
+    const inCheck = isInCheck(st.board, side);
+
+    let best = inCheck ? (max ? -Infinity : Infinity) : stand;
+    if (!inCheck) {
+      if (max) { if (stand >= beta) return stand; alpha = Math.max(alpha, stand); }
+      else { if (stand <= alpha) return stand; beta = Math.min(beta, stand); }
+    }
+    const moves = legalMoves(st)
+      .filter((m) => inCheck || m.captured || m.promo)
+      .sort((a, b) => captureScore(b) - captureScore(a));
+    for (const m of moves) {
+      const v = this.quiesce(makeMove(st, m), alpha, beta, depth - 1);
+      if (max) { best = Math.max(best, v); alpha = Math.max(alpha, best); }
+      else { best = Math.min(best, v); beta = Math.min(beta, best); }
+      if (alpha >= beta) break;
+    }
+    return best;
+  }
+
+  order(moves, first, ttMove, ply) {
+    const [k0, k1] = this.killers[ply] || [];
+    const rank = (m) => {
+      if (sameMove(m, first)) return 4e6;
+      if (sameMove(m, ttMove)) return 3e6;
+      if (m.captured || m.promo) return 2e6 + captureScore(m) + (m.promo ? 800 : 0);
+      if (sameMove(m, k0)) return 1e6 + 2;
+      if (sameMove(m, k1)) return 1e6 + 1;
+      return 0;
+    };
+    return moves.slice().sort((a, b) => rank(b) - rank(a));
+  }
+
+  addKiller(ply, m) {
+    if (m.captured) return;
+    const k = this.killers[ply] || (this.killers[ply] = []);
+    if (sameMove(k[0], m)) return;
+    k[1] = k[0];
+    k[0] = m;
+  }
+
+  // Returns { score, pv }. `hint` is the previous iteration's line, tried first.
+  search(st, depth, alpha, beta, hint) {
+    this.tick();
+    if (st.winner) return { score: terminalScore(st), pv: [] };
+    if (depth === 0) return { score: this.quiesce(st, alpha, beta, this.qDepth), pv: [] };
+
+    const key = keyOf(st);
+    const entry = this.tt.get(key);
+    if (entry && entry.depth >= depth && !hint) {
+      const hit = entry.flag === EXACT ||
+        (entry.flag === LOWER && entry.score >= beta) ||
+        (entry.flag === UPPER && entry.score <= alpha);
+      if (hit) return { score: entry.score, pv: entry.move ? [entry.move] : [] };
+    }
+
+    const alpha0 = alpha, beta0 = beta;
+    const max = sideAt(st.ply) === 'w';
+    let best = { score: max ? -Infinity : Infinity, pv: [] };
+    for (const m of this.order(legalMoves(st), hint?.[0], entry?.move, st.ply)) {
+      const childHint = hint && sameMove(hint[0], m) ? hint.slice(1) : null;
+      const r = this.search(makeMove(st, m), depth - 1, alpha, beta, childHint);
+      if (max ? r.score > best.score : r.score < best.score) best = { score: r.score, pv: [m, ...r.pv] };
+      if (max) alpha = Math.max(alpha, best.score);
+      else beta = Math.min(beta, best.score);
+      if (alpha >= beta) {
+        this.addKiller(st.ply, m);
+        break;
+      }
+    }
+
+    if (this.tt.size > TT_MAX) this.tt.clear();
+    const flag = best.score <= alpha0 ? UPPER : best.score >= beta0 ? LOWER : EXACT;
+    this.tt.set(key, { depth, score: best.score, flag, move: best.pv[0] || null });
+    return best;
+  }
+}
+
+// Iterative deepening up to `depth` plies, stopping early after `timeMs`.
+// Depth 1 always completes. Returns { score, move, pv, depth, nodes }.
+// `onDepth` is called after each completed depth.
+export function analyse(state, { depth = 4, timeMs = Infinity, onDepth } = {}) {
+  const searcher = new Searcher(Infinity);
+  const start = Date.now();
+  let result = null;
+  for (let d = 1; d <= depth; d++) {
+    if (d === 2) searcher.deadline = start + timeMs;
+    try {
+      const r = searcher.search(state, d, -Infinity, Infinity, result?.pv);
+      result = { score: r.score, move: r.pv[0] || null, pv: r.pv, depth: d, nodes: searcher.nodes };
+      onDepth?.(result);
+    } catch (e) {
+      if (e !== TIMEOUT) throw e;
+      break;
+    }
+    if (isMateScore(result.score)) break; // a forced result won't change with depth
+  }
+  return result;
+}
+
+// Bot strength. Below expert, a bot scores each of its moves one of two ways:
+// attentive, with a short search after it, and the move it settles on checked
+// a little deeper for a forced loss of its king (in this variant, usually a
+// double move: a check, then taking the king); or, on the `careless` share of
+// turns, by the position right after its own move only, which misses whatever
+// the opponent can do next.
+//
+// Easy and normal don't press for a win. They steer toward a small edge
+// (`aim`, in centipawns) rather than the biggest one, so games stay close
+// and last, and they only win when it is right in front of them: the king
+// can be taken this turn. Easy also never wins before ply `winFrom`.
+//   easy    attentive until `winFrom` (so it doesn't throw the game either),
+//           then careless on most turns
+//   normal  careless on most turns
+//   hard    careless on a few, and plays for the biggest edge
+//   expert  a full search, up to 6 plies deep
+// Then each picks at random among moves within `slack` of its goal.
+export const LEVELS = {
+  easy: { careless: 0.9, slack: 60, aim: 100, winFrom: 50 },
+  normal: { careless: 0.75, slack: 60, aim: 150 },
+  hard: { careless: 0.25, slack: 30 },
+  expert: { depth: 6, timeMs: 2500 },
+};
+const ATTENTIVE = { depth: 2, qDepth: 2, timeMs: 1000, safetyDepth: 4, safetyMs: 600 };
+
+export function chooseMove(state, level = 'normal', random = Math.random) {
+  const { careless, slack, aim, depth, timeMs, winFrom = 0 } = LEVELS[level];
+  const moves = legalMoves(state);
+  if (moves.length === 0) return null;
+  if (depth) return analyse(state, { depth, timeMs }).move;
+
+  const me = sideAt(state.ply);
+  const mine = (score) => (me === 'w' ? score : -score);
+  const holdingBack = state.ply < winFrom;
+  const attentive = holdingBack || random() >= careless;
+  const scored = moves.map((m) => {
+    const after = makeMove(state, m);
+    return { m, after, s: mine(evaluate(after)) };
+  });
+
+  let searcher = null;
+  let pool = scored;
+  if (attentive) {
+    // Score each move with a short search, likeliest first, within a time
+    // budget. Moves it doesn't reach are dropped (unless none were reached).
+    scored.sort((x, y) => y.s - x.s);
+    searcher = new Searcher(Date.now() + ATTENTIVE.timeMs, ATTENTIVE.qDepth);
+    let reached = 0;
+    try {
+      for (const x of scored) {
+        if (!x.after.winner) x.s = mine(searcher.search(x.after, ATTENTIVE.depth, -Infinity, Infinity).score);
+        reached++;
+      }
+    } catch (e) {
+      if (e !== TIMEOUT) throw e;
+    }
+    if (reached) pool = scored.slice(0, reached);
+  }
+
+  if (aim != null && !holdingBack) {
+    // The only wins it goes for are in plain sight: the king can be taken this turn.
+    const plain = pool.find((x) => winsThisTurn(x.after, me));
+    if (plain) return plain.m;
+  }
+
+  // Pick a move; when attentive, make sure it doesn't lose the king by force a
+  // little further ahead than the short search sees. If it does, mark it lost
+  // and pick again.
+  if (searcher) searcher.deadline = Date.now() + ATTENTIVE.safetyMs;
+  for (;;) {
+    const x = pick(pool, { aim, slack, holdingBack }, random);
+    if (!searcher || x.s <= -MATE_ZONE) return x.m;
+    try {
+      if (!losesKing(searcher, x.after, me)) return x.m;
+    } catch (e) {
+      if (e !== TIMEOUT) throw e;
+      return x.m; // out of time: go with it
+    }
+    x.s = -MATE;
+  }
+}
+
+// One move from `pool` ({ m, s } with s from the mover's view): among the
+// moves within `slack` of the goal, at random. The goal is the best score or,
+// for a level with an `aim`, no more than that. Levels with an aim, and easy
+// while holding back, leave out wins (unless every other move loses); a win
+// otherwise is taken by the fastest route.
+function pick(pool, { aim, slack, holdingBack }, random) {
+  if (aim != null || holdingBack) {
+    const calm = pool.filter((x) => x.s < MATE_ZONE);
+    if (calm.some((x) => x.s > -MATE_ZONE)) pool = calm;
+  }
+  const best = Math.max(...pool.map((x) => x.s));
+  const goal = aim != null ? Math.min(best, aim) : best;
+  const off = (x) => Math.abs(x.s - goal);
+  const nearest = Math.min(...pool.map(off));
+  const close = pool.filter((x) => off(x) <= (isMateScore(best) && aim == null ? 0 : nearest + slack));
+  return close[Math.floor(random() * close.length)];
+}
+
+// Whether the opponent can force a win within ATTENTIVE.safetyDepth plies of
+// `after`. Searched with a window just at the mate score, so only lines that
+// end the game count and everything else is cut off early.
+function losesKing(searcher, after, me) {
+  const d = ATTENTIVE.safetyDepth;
+  return me === 'w'
+    ? searcher.search(after, d, -MATE_ZONE - 1, -MATE_ZONE).score <= -MATE_ZONE - 1
+    : searcher.search(after, d, MATE_ZONE, MATE_ZONE + 1).score >= MATE_ZONE + 1;
+}
+
+// Whether `me` has won, or can take the king with the next move of this same
+// turn (the second of a double move).
+function winsThisTurn(after, me) {
+  if (after.winner) return after.winner === me;
+  return sideAt(after.ply) === me && legalMoves(after).some((m) => m.captured?.[1] === 'k');
+}

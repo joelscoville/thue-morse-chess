@@ -1,0 +1,89 @@
+// Saved games and preferences, kept in this browser's localStorage.
+// Storage can be missing or full (private mode), so every access is guarded
+// and the app works without it, just without memory between visits.
+//
+// A game record:
+//   { id, started, opponent: 'friend' | 'bot', botSide, level, view (friend games),
+//     moves: [[from, to], ...], result: null | { winner, reason },
+//     evals: [{ score, best }] | undefined }
+
+const GAMES = 'tmchess.games';
+const PREFS = 'tmchess.prefs';
+const MAX_GAMES = 40;
+
+function read(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function write(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Not saved. The game still plays.
+  }
+}
+
+// In-memory copy, so a game survives moving between screens even when
+// storage is unavailable.
+let games = read(GAMES, []);
+
+export function listGames() {
+  return games.slice().sort((a, b) => b.started - a.started);
+}
+
+export function getGame(id) {
+  return games.find((g) => g.id === id) || null;
+}
+
+export function saveGame(game) {
+  games = [game, ...games.filter((g) => g.id !== game.id)].sort((a, b) => b.started - a.started).slice(0, MAX_GAMES);
+  write(GAMES, games);
+}
+
+export function newGame(setup) {
+  const game = {
+    id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+    started: Date.now(),
+    opponent: setup.opponent,
+    botSide: setup.opponent === 'bot' ? setup.botSide : null,
+    level: setup.opponent === 'bot' ? setup.level : null,
+    view: setup.opponent === 'friend' ? setup.view : null,
+    // { base, inc } in ms, and each side's time left (see clock.js).
+    clock: setup.clock || null,
+    times: setup.clock ? { w: setup.clock.base, b: setup.clock.base } : null,
+    moves: [],
+    result: null,
+  };
+  saveGame(game);
+  return game;
+}
+
+export function unfinishedGame() {
+  return listGames().find((g) => !g.result) || null;
+}
+
+const DEFAULT_PREFS = {
+  coords: true,
+  introSeen: false,
+  setup: { opponent: 'bot', you: 'w', level: 'normal', view: 'turn', clock: 'none' },
+};
+
+// Kept in memory as well, so a change holds for this visit even if storage fails.
+let prefs = (() => {
+  const saved = read(PREFS, {});
+  return { ...DEFAULT_PREFS, ...saved, setup: { ...DEFAULT_PREFS.setup, ...saved.setup } };
+})();
+
+export function getPrefs() {
+  return prefs;
+}
+
+export function setPrefs(patch) {
+  prefs = { ...prefs, ...patch };
+  write(PREFS, prefs);
+}
