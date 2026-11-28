@@ -300,7 +300,7 @@ button:not(:disabled) { cursor: pointer; }
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  --history: 34px;
+  --history: 44px; /* tall enough to tap a move */
   --bars: calc(84px + var(--history)); /* two player bars + move history */
 }
 .table > .history-scroll,
@@ -325,7 +325,7 @@ button:not(:disabled) { cursor: pointer; }
 }
 .history-scroll::-webkit-scrollbar { display: none; }
 @media (pointer: fine) {
-  .table { --history: 44px; }
+  .table { --history: 52px; } /* room for the scrollbar too */
   .history-scroll { scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
   .history-scroll::-webkit-scrollbar { display: block; height: 6px; }
   .history-scroll::-webkit-scrollbar-thumb { background: var(--line); }
@@ -345,11 +345,13 @@ button:not(:disabled) { cursor: pointer; }
 .history li.pair-end { margin-right: 8px; }
 /* Each move is a button that shows that position. The one on the board is
    underlined; every item has the same padding, so nothing shifts. */
+.history li { height: 100%; }
 .history-move {
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 2px 2px 5px;
+  height: 100%; /* the whole row height is the tap target */
+  padding: 0 4px 3px;
   border: 0;
   background: none;
   color: inherit;
@@ -882,15 +884,19 @@ button:not(:disabled) { cursor: pointer; }
 }
 .seq-turn.b { background: var(--side-b); color: var(--side-w); }
 
-.dots { display: flex; justify-content: center; gap: 8px; }
+.dots { display: flex; justify-content: center; margin: -8px 0; } /* the 40px buttons overlap the space around them, so the row stays compact */
+/* A 40px button for the finger, with the 12px square drawn in its middle. */
 .dot {
-  width: 12px;
-  height: 12px;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
   padding: 0;
-  border: 2px solid var(--ink);
+  border: 0;
   background: transparent;
 }
-.dot[aria-current="true"] { background: var(--ink); }
+.dot::before { content: ''; width: 12px; height: 12px; border: 2px solid var(--ink); box-sizing: border-box; }
+.dot[aria-current="true"]::before { background: var(--ink); }
 
 /* ---------- Play layout ----------
    Phone: turn strip above the board, controls below. */
