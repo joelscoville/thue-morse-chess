@@ -77,6 +77,9 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+/* When Outfit can't show its weights (see fonts.js), the system font can. */
+html.system-font body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+
 button { font: inherit; color: inherit; }
 button:not(:disabled) { cursor: pointer; }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
