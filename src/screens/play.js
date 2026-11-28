@@ -601,7 +601,10 @@ export default function play(id) {
   }
 
   function onKey(e) {
-    if (e.key === 'Escape' && selected !== null) {
+    if (e.key === 'Escape' && confirmingResign) {
+      confirmingResign = false;
+      render();
+    } else if (e.key === 'Escape' && selected !== null) {
       selected = null;
       render();
     } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {

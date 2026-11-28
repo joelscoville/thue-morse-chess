@@ -2,10 +2,11 @@
 // Storage can be missing or full (private mode), so every access is guarded
 // and the app works without it, just without memory between visits.
 //
-// A game record:
+// Only the newest MAX_GAMES games are kept. A game record:
 //   { id, started, opponent: 'friend' | 'bot', botSide, level, view (friend games),
+//     clock: { base, inc } | null and times: { w, b } (ms left; clocked games),
 //     moves: [[from, to], ...], result: null | { winner, reason },
-//     evals: [{ score, best }] | undefined }
+//     evals: [{ score, best }] | undefined (cached by review) }
 
 const GAMES = 'tmchess.games';
 const PREFS = 'tmchess.prefs';

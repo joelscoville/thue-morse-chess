@@ -250,6 +250,7 @@ export default function review(id) {
         h('button.move', {
           type: 'button',
           class: i + 1 === index ? 'current' : '',
+          'aria-current': i + 1 === index ? 'true' : null,
           dataset: { i },
           onclick: () => { stopAutoplay(); show(i + 1); },
         },
@@ -264,6 +265,7 @@ export default function review(id) {
   }
 
   function onKey(e) {
+    if (e.key === 'Escape' && board.drawing) return drawButton.click(); // leave draw mode
     if (e.target.closest?.('.board-grid')) return; // there the arrow keys move between squares
     if (e.key === 'ArrowLeft') { stopAutoplay(); show(index - 1); }
     else if (e.key === 'ArrowRight') { stopAutoplay(); show(index + 1); }

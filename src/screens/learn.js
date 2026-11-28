@@ -122,7 +122,10 @@ export default function learn() {
     const board = stage.querySelector('.lesson-board');
     if (!board || !lessonEl.isConnected) return;
     board.style.width = '';
-    const overflow = lessonEl.scrollHeight - lessonEl.clientHeight;
+    // In landscape the lesson's parts sit in the screen's grid (style.css), so
+    // the screen is what must not overflow.
+    const box = getComputedStyle(lessonEl).display === 'contents' ? el : lessonEl;
+    const overflow = box.scrollHeight - box.clientHeight;
     if (overflow > 0) board.style.width = Math.max(120, board.offsetWidth - overflow) + 'px';
   }
   const fitter = new ResizeObserver(() => fitBoard());
@@ -137,6 +140,7 @@ export default function learn() {
     stopScene = lesson.sequence ? sequenceScene(stage, lesson) : boardScene(stage, lesson);
     fitter.disconnect();
     fitter.observe(lessonEl);
+    fitter.observe(el);
     const caption = stage.querySelector('.lesson-caption');
     if (caption) fitter.observe(caption);
     [...dots.children].forEach((d, j) => d.setAttribute('aria-current', String(j === i)));
@@ -154,11 +158,23 @@ function sequenceScene(stage, lesson) {
   const pairs = Array.from({ length: 8 }, (_, k) => h('span.seq-pair', {}, turn(2 * k), turn(2 * k + 1)));
   const grid = h('div.seq-grid', { 'aria-label': 'white, black, black, white, black, white, white, black, …' }, pairs);
   const say = h('p.lesson-say', { 'aria-live': 'polite' });
-  stage.replaceChildren(grid, say);
-  const timer = setTimeout(() => {
-    grid.classList.add('paired');
-    say.textContent = lesson.then;
-  }, 16 * 110 + 700);
+  const replay = h('button.link-btn', { type: 'button', hidden: true, onclick: () => run() }, 'replay');
+  stage.replaceChildren(grid, h('div.lesson-caption', {}, say, replay));
+  let timer = 0;
+  function run() {
+    clearTimeout(timer);
+    replay.hidden = true;
+    say.textContent = '';
+    grid.classList.remove('paired');
+    // Restart the turns' pop-in animation.
+    grid.querySelectorAll('.seq-turn').forEach((t) => { t.style.animation = 'none'; t.offsetWidth; t.style.animation = ''; });
+    timer = setTimeout(() => {
+      grid.classList.add('paired');
+      say.textContent = lesson.then;
+      timer = setTimeout(() => { replay.hidden = false; }, 600);
+    }, 16 * 110 + 700);
+  }
+  run();
   return () => clearTimeout(timer);
 }
 

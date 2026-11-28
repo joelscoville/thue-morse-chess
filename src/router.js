@@ -42,4 +42,13 @@ function render() {
   current = next;
   root.replaceChildren(next.el);
   next.enter?.();
+  // After moving between screens, start keyboard and screen-reader users at
+  // the new screen's heading (the button they pressed is gone).
+  if (previous) {
+    const heading = next.el.querySelector('h1');
+    if (heading) {
+      heading.tabIndex = -1;
+      heading.focus({ preventScroll: true });
+    }
+  }
 }

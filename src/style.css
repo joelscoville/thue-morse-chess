@@ -83,6 +83,7 @@ html.system-font body { font-family: system-ui, -apple-system, "Segoe UI", Robot
 button { font: inherit; color: inherit; }
 button:not(:disabled) { cursor: pointer; }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+h1[tabindex="-1"]:focus { outline: none; } /* focused only as a starting point */
 
 /* ---------- Screens ---------- */
 
@@ -195,6 +196,7 @@ button:not(:disabled) { cursor: pointer; }
 
 .link-btn {
   min-height: 44px;
+  min-width: 44px;
   padding: 0 4px;
   background: none;
   border: 0;
@@ -211,7 +213,11 @@ button:not(:disabled) { cursor: pointer; }
 
 /* ---------- Home ---------- */
 
-.home { justify-content: center; gap: 48px; padding-top: max(28px, env(safe-area-inset-top, 0px)); }
+.home { gap: 48px; padding-top: max(28px, env(safe-area-inset-top, 0px)); overflow-y: auto; }
+/* Centred by auto margins, so on a short screen it scrolls instead of cutting
+   off the menu. */
+.home > :first-child { margin-top: auto; }
+.home > :last-child { margin-bottom: auto; }
 
 .hero { display: flex; flex-direction: column; gap: 18px; }
 
@@ -551,7 +557,7 @@ button:not(:disabled) { cursor: pointer; }
 .strip-slot {
   flex: none;
   width: 100%;
-  height: 136px;
+  min-height: 136px; /* grows if a caption wraps, rather than running into the board */
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -585,7 +591,11 @@ button:not(:disabled) { cursor: pointer; }
 
 /* Face to face: each player bar gets its own strip on a second row. */
 .player-row { flex-basis: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 0 4px; }
-.player .strip { --chip: 38px; --ring: 2px; }
+/* Face to face the bars carry a second row, so they take the full width even
+   when a short screen makes the board narrower. Chips are sized to fit it: six
+   chips and their gaps take about eight chip widths, the clock about 100px. */
+.table.mirror > .player { width: 100cqw; }
+.player .strip { --chip: clamp(18px, calc((100cqw - 100px) / 8), 38px); --ring: 2px; }
 .player .strip .turn-label { display: none; }
 .table.mirror { --bars: calc(176px + var(--history)); }
 .table.mirror .player { flex-wrap: wrap; }
@@ -664,10 +674,12 @@ button:not(:disabled) { cursor: pointer; }
 
 /* ---------- Toast ---------- */
 
+/* Messages appear over the middle of the board: clear of the player bars and
+   turn chips in every view, and facing the far player when it's for them. */
 .toast {
   position: absolute;
   left: 50%;
-  top: 8px;
+  top: 50%;
   z-index: 20;
   max-width: calc(100% - 24px);
   padding: 9px 16px;
@@ -676,12 +688,12 @@ button:not(:disabled) { cursor: pointer; }
   font-size: 15px;
   font-weight: 500;
   text-align: center;
-  transform: translate(-50%, 8px);
+  transform: translate(-50%, calc(-50% + 8px));
   opacity: 0;
   transition: opacity 160ms, transform 160ms;
   pointer-events: none;
 }
-.toast.show { opacity: 1; transform: translate(-50%, 0); }
+.toast.show { opacity: 1; transform: translate(-50%, -50%); }
 .toast.upside-down { rotate: 180deg; }
 
 /* ---------- Review ---------- */
@@ -784,7 +796,7 @@ button:not(:disabled) { cursor: pointer; }
   align-items: center;
   gap: 6px;
   width: 100%;
-  min-height: 32px;
+  min-height: 44px; /* a comfortable tap */
   padding: 4px 8px;
   background: none;
   border: 0;
@@ -838,11 +850,15 @@ button:not(:disabled) { cursor: pointer; }
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: safe center;
   gap: 10px;
   text-align: center;
   touch-action: pan-y;
 }
+/* Centred by auto margins, which shrink to nothing when the lesson is taller
+   than the space, so its top never gets cut off (and, unlike
+   "justify-content: safe center", this works in Safari before 17.6). */
+.lesson > :first-child { margin-top: auto; }
+.lesson > :last-child { margin-bottom: auto; }
 .lesson-stage { display: flex; flex-direction: column; align-items: center; gap: 10px; }
 /* Full size here; learn.js shrinks it when the screen is short. */
 .lesson-board { flex: none; width: min(80vw, 300px); }
@@ -976,6 +992,7 @@ button:not(:disabled) { cursor: pointer; }
   .review .move-scroll { flex: 1 1 auto; }
 
   .home { flex-direction: row; align-items: center; max-width: 1000px; gap: 80px; }
+  .home > * { margin: auto 0; }
   .home .hero { flex: 1; }
   .home .menu { width: 380px; }
 }
@@ -984,7 +1001,7 @@ button:not(:disabled) { cursor: pointer; }
 @media (max-height: 700px) {
   .topbar { min-height: 50px; }
   .screen-title { font-size: 24px; }
-  .strip-slot { height: 116px; }
+  .strip-slot { min-height: 116px; }
   .strip-slot .strip { --chip: 36px; }
   .player { min-height: 34px; }
   .table { --bars: calc(68px + var(--history)); }
@@ -996,6 +1013,7 @@ button:not(:disabled) { cursor: pointer; }
   .setup .screen-body, .setup-group { gap: 16px; }
   .title { font-size: clamp(40px, 13vw, 60px); }
   .menu-item { min-height: 56px; }
+  .home { gap: 24px; }
 }
 
 /* Phones with the browser's toolbars showing (an iPhone SE in Safari is
@@ -1006,6 +1024,61 @@ button:not(:disabled) { cursor: pointer; }
   .lesson-title { margin: 2px 0 0; font-size: 24px; }
   .lesson-text { font-size: 15px; min-height: 0; }
   .learn .screen-foot { gap: 6px; padding-top: 6px; }
+}
+
+/* ---------- Landscape phones ----------
+   Too short for the stacked phone layout: the board takes the full height on
+   the left, and the title bar, turn strip and controls form a column beside it. */
+@media (orientation: landscape) and (max-height: 600px) and (min-width: 560px) {
+  .screen.play,
+  .screen.review {
+    max-width: none;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    column-gap: 20px;
+  }
+  .play .topbar, .review .topbar { grid-column: 2; grid-row: 1; }
+
+  /* The table is as wide as the board it holds: the full height less the bars. */
+  .play .table { grid-column: 1; grid-row: 1 / 3; width: calc(100dvh - var(--bars) - 12px); }
+  /* Face to face each bar has two rows; the move history gives way to the board. */
+  .play .table.mirror { width: calc(100dvh - 12px); --history: 0px; }
+  .table.mirror .history-scroll { display: none; }
+  .play .play-side { grid-column: 2; grid-row: 2; display: flex; flex-direction: column; gap: 8px; min-height: 0; overflow-y: auto; }
+  .play .strip-slot { height: auto; min-height: 0; align-items: flex-start; }
+  .play .strip-slot .strip { --chip: 32px; justify-content: flex-start; }
+  .play .strip-slot .turn-note { text-align: left; }
+  .play .play-foot { padding-top: 0; margin-top: auto; }
+
+  .review .review-table { grid-column: 1; grid-row: 1 / 3; container-type: size; width: min(calc(100dvh + 16px), 52vw); }
+  .review-table .board-row { width: min(100cqw, calc(100cqh + 28px)); }
+  .review .side { grid-column: 2; grid-row: 2; display: flex; flex-direction: column; min-height: 0; }
+  .review .move-scroll { flex: 1 1 auto; min-height: 0; }
+  .review .info-sub.hint { display: none; }
+
+  .home { flex-direction: row; align-items: center; justify-content: center; gap: 40px; padding-top: 12px; }
+  .home > * { margin: auto 0; }
+  .home .hero { flex: 1; gap: 10px; }
+  .home .menu { width: min(360px, 48vw); }
+  .title { font-size: clamp(36px, 7vw, 56px); }
+
+  /* Lessons: the scene on the left at full height; title bar, words and
+     buttons on the right. (.lesson steps aside so its parts join the grid.) */
+  .screen.learn {
+    max-width: none;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-rows: auto 1fr auto auto 1fr auto;
+    column-gap: 28px;
+  }
+  .learn .topbar { grid-column: 2; grid-row: 1; }
+  .lesson { display: contents; }
+  .lesson > * { margin: 0; }
+  .lesson-stage { grid-column: 1; grid-row: 1 / 7; align-self: center; }
+  .lesson-title { grid-column: 2; grid-row: 3; text-align: left; }
+  .lesson-text { grid-column: 2; grid-row: 4; min-height: 0; text-align: left; }
+  .learn .screen-foot { grid-column: 2; grid-row: 6; }
 }
 
 @media (prefers-reduced-motion: reduce) {
