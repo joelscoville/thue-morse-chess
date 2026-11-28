@@ -822,25 +822,31 @@ button:not(:disabled) { cursor: pointer; }
 
 /* ---------- How to play ---------- */
 
+/* The board shrinks to whatever height the text and controls leave, so on a
+   short screen (a phone with the browser's toolbars showing) nothing runs
+   under the buttons. Below the board's smallest size the lesson scrolls
+   rather than overlapping. */
 .lesson {
   flex: 1 1 auto;
   min-height: 0;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  justify-content: safe center;
   gap: 10px;
   text-align: center;
   touch-action: pan-y;
 }
 .lesson-stage { display: flex; flex-direction: column; align-items: center; gap: 10px; }
-.lesson-board { width: min(76vw, 40dvh, 300px); }
+/* Full size here; learn.js shrinks it when the screen is short. */
+.lesson-board { flex: none; width: min(80vw, 300px); }
 .lesson-board .board { width: 100%; }
 .lesson-title { margin: 8px 0 0; font-size: 30px; font-weight: 600; letter-spacing: -0.01em; }
 .lesson-text { margin: 0; max-width: 34ch; font-size: 17px; color: var(--muted); min-height: 3.9em; }
 .lesson-say { margin: 0; min-height: 1.4em; font-weight: 600; }
-.lesson-stage .link-btn { min-height: 32px; font-size: 15px; }
-.lesson-stage .link-btn[hidden] { display: block !important; visibility: hidden; }
+.lesson-caption { display: flex; flex-wrap: wrap; justify-content: center; align-items: baseline; column-gap: 12px; min-height: 1.4em; }
+.lesson-stage .link-btn { font-size: 15px; }
 .strip.mini { --chip: 22px; gap: 6px; }
 .strip.mini .turn { display: flex; flex-direction: column; align-items: center; gap: 4px; }
 .strip.mini .turn.now .turn-chip { box-shadow: 0 0 0 3px var(--paper), 0 0 0 6px var(--accent); }
@@ -981,6 +987,16 @@ button:not(:disabled) { cursor: pointer; }
   .setup .screen-body, .setup-group { gap: 16px; }
   .title { font-size: clamp(40px, 13vw, 60px); }
   .menu-item { min-height: 56px; }
+}
+
+/* Phones with the browser's toolbars showing (an iPhone SE in Safari is
+   375×548): a tighter lesson, so it fits without scrolling. */
+@media (max-height: 620px) {
+  .lesson { gap: 6px; }
+  .lesson-stage { gap: 6px; }
+  .lesson-title { margin: 2px 0 0; font-size: 24px; }
+  .lesson-text { font-size: 15px; min-height: 0; }
+  .learn .screen-foot { gap: 6px; padding-top: 6px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

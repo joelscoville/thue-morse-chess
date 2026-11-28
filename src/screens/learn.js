@@ -111,7 +111,21 @@ export default function learn() {
     h('div.lesson', {}, stage, title, text),
     h('footer.screen-foot', {}, dots, h('div.foot-actions', {}, prevBtn, nextBtn)));
 
-  swipe(el.querySelector('.lesson'), (dir) => open(page + dir));
+  const lessonEl = el.querySelector('.lesson');
+  swipe(lessonEl, (dir) => open(page + dir));
+
+  // The board takes whatever height is left: on a short screen (a phone with
+  // the browser's toolbars showing) it shrinks by exactly the overflow, so the
+  // text never runs under the buttons. Refitted when the screen or the
+  // caption (which can wrap to two lines) changes size.
+  function fitBoard() {
+    const board = stage.querySelector('.lesson-board');
+    if (!board || !lessonEl.isConnected) return;
+    board.style.width = '';
+    const overflow = lessonEl.scrollHeight - lessonEl.clientHeight;
+    if (overflow > 0) board.style.width = Math.max(120, board.offsetWidth - overflow) + 'px';
+  }
+  const fitter = new ResizeObserver(() => fitBoard());
 
   function open(i) {
     if (i < 0 || i >= LESSONS.length) return;
@@ -121,13 +135,17 @@ export default function learn() {
     title.textContent = lesson.title;
     text.textContent = lesson.text;
     stopScene = lesson.sequence ? sequenceScene(stage, lesson) : boardScene(stage, lesson);
+    fitter.disconnect();
+    fitter.observe(lessonEl);
+    const caption = stage.querySelector('.lesson-caption');
+    if (caption) fitter.observe(caption);
     [...dots.children].forEach((d, j) => d.setAttribute('aria-current', String(j === i)));
     prevBtn.disabled = i === 0;
     nextBtn.textContent = i === LESSONS.length - 1 ? 'start playing' : 'next';
   }
 
   open(0);
-  return { el, leave: () => stopScene() };
+  return { el, enter: fitBoard, leave: () => { stopScene(); fitter.disconnect(); } };
 }
 
 // Sixteen turns appear one by one, then the pairs are outlined.
@@ -151,7 +169,8 @@ function boardScene(stage, lesson) {
   const say = h('p.lesson-say', { 'aria-live': 'polite' });
   const turns = h('ol.strip.mini', { 'aria-label': 'moves in this turn' });
   const replay = h('button.link-btn', { type: 'button', onclick: () => run() }, 'replay');
-  stage.replaceChildren(h('div.lesson-board', {}, board.el), turns, say, replay);
+  // The caption and, once the scene is over, "replay" share a line.
+  stage.replaceChildren(h('div.lesson-board', {}, board.el), turns, h('div.lesson-caption', {}, say, replay));
 
   const zone = new Map();
   if (lesson.zone) {

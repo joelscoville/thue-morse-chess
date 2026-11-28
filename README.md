@@ -36,6 +36,7 @@ Pushing to `main` tests, builds and publishes the site with GitHub Actions.
 ## License
 
 MIT (see [LICENSE](LICENSE)), except the piece images in `src/pieces/`: the
-"cburnett" set by Colin M.L. Burnett, as distributed by
-[lichess](https://github.com/lichess-org/lila/tree/master/public/piece/cburnett),
-under GPLv2+.
+"cburnett" set by Colin M.L. Burnett, from
+[Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Chess_klt45.svg), used
+under the 3-clause BSD license (one of the author's offered licenses; see
+[src/pieces/LICENSE](src/pieces/LICENSE)).
