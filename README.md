@@ -33,8 +33,9 @@ screen with headless Chrome for design review.
 
 Pushing to `main` tests, builds and publishes the site with GitHub Actions.
 
-## Credits
+## License
 
-Piece images: the "cburnett" set by Colin M.L. Burnett, as distributed by
-[lichess](https://github.com/lichess-org/lila/tree/master/public/piece/cburnett)
-(GPLv2+).
+MIT (see [LICENSE](LICENSE)), except the piece images in `src/pieces/`: the
+"cburnett" set by Colin M.L. Burnett, as distributed by
+[lichess](https://github.com/lichess-org/lila/tree/master/public/piece/cburnett),
+under GPLv2+.
