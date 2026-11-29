@@ -1,12 +1,10 @@
 // How to play: each rule acted out on a small board. Each scene plays once,
-// holds on its result, and can be replayed.
-// Shown on the first visit; afterwards from the home menu.
+// holds on its result, and can be replayed. Opened from the home menu.
 
 import { h } from '../ui/dom.js';
 import { topBar } from '../ui/layout.js';
 import { Board, piecesFrom, squareIndex, sideMark } from '../ui/board.js';
 import { go, back } from '../router.js';
-import { getPrefs, setPrefs } from '../store.js';
 import { sideAt } from '../engine.js';
 
 const FIRST_STEP_MS = 1200;
@@ -16,10 +14,10 @@ const STEP_MS = 1600;
 // A step moves a piece ({ move: 'c1c4' }) or shows a move that is not allowed
 // ({ refuse: 'b2c3' }). `intro` is the line under the board before the first
 // step; `say` is the line after each step.
-const LESSONS = [
+export const LESSONS = [
   {
     title: 'take the king',
-    text: 'You win by taking the enemy king. Sometimes a side moves twice in a row, and then a check can’t be answered: check first, take the king second.',
+    text: 'Taking the king wins. With two moves in a row, check first, then take it.',
     size: 4,
     start: { a1: 'wk', c1: 'wr', d4: 'bk' },
     turns: ['w', 'w'],
@@ -32,12 +30,12 @@ const LESSONS = [
   {
     title: 'the turn order',
     sequence: true,
-    text: 'Who moves follows the Thue–Morse sequence, so double moves come up again and again. Watch for the turns where your opponent moves twice.',
-    then: 'In pairs, every pair has one white and one black move: neither side ever gets ahead.',
+    text: 'Turns follow the Thue–Morse sequence, so double moves keep coming. Watch for your opponent’s.',
+    then: 'Each pair has one white and one black move: neither side gets ahead.',
   },
   {
     title: 'check in between',
-    text: 'Between your two moves your king may stand in check, as long as your second move gets it out.',
+    text: 'Your king may be in check between your two moves. The second must get it out.',
     size: 4,
     start: { a1: 'wk', d2: 'br', d4: 'bk' },
     turns: ['w', 'w'],
@@ -49,7 +47,7 @@ const LESSONS = [
   },
   {
     title: 'kings keep apart',
-    text: 'When your turn ends, there must be at least two squares between the kings, so a double move can never walk up and take one.',
+    text: 'End your turn with two clear squares between the kings, so no king can walk up and take the other.',
     size: 5,
     start: { b2: 'wk', e5: 'bk' },
     zone: 'e5',
@@ -62,7 +60,7 @@ const LESSONS = [
   },
   {
     title: 'no ending close',
-    text: 'With a single move there is no second move to step back out, so the king can’t go into the red at all.',
+    text: 'With a single move there’s no second move to step back out, so the red is off limits.',
     size: 5,
     start: { b2: 'wk', e5: 'bk' },
     zone: 'e5',
@@ -72,7 +70,7 @@ const LESSONS = [
   },
   {
     title: 'everything else',
-    text: 'The rest is normal chess. Checkmate also wins, stalemate is a draw, and pawns always become queens.',
+    text: 'The rest is normal chess. Checkmate wins, stalemate draws, pawns become queens.',
     size: 4,
     start: { a1: 'wk', a2: 'wp', b2: 'wp', d3: 'br', d4: 'bk' },
     turns: ['b'],
@@ -82,7 +80,6 @@ const LESSONS = [
 ];
 
 export default function learn() {
-  const firstVisit = !getPrefs().introSeen;
   let page = 0;
   let stopScene = () => {};
 
@@ -92,22 +89,10 @@ export default function learn() {
   const dots = h('div.dots', {}, LESSONS.map((l, i) =>
     h('button.dot', { type: 'button', 'aria-label': l.title, onclick: () => open(i) })));
   const prevBtn = h('button.btn', { type: 'button', onclick: () => open(page - 1) }, 'back');
-  const nextBtn = h('button.btn.primary', { type: 'button', onclick: () => (page === LESSONS.length - 1 ? startPlaying() : open(page + 1)) });
-
-  function leaveTo(path) {
-    setPrefs({ introSeen: true });
-    if (firstVisit) go(path, { replace: true });
-    else if (path === '') back('');
-    else go(path);
-  }
-  const startPlaying = () => leaveTo('new');
+  const nextBtn = h('button.btn.primary', { type: 'button', onclick: () => (page === LESSONS.length - 1 ? go('new') : open(page + 1)) });
 
   const el = h('section.screen.learn', {},
-    topBar({
-      title: 'how to play',
-      onBack: firstVisit ? null : () => back(''),
-      actions: [h('button.link-btn', { type: 'button', onclick: () => leaveTo('') }, firstVisit ? 'skip' : 'done')],
-    }),
+    topBar({ title: 'how to play', onBack: () => back('') }),
     h('div.lesson', {}, stage, title, text),
     h('footer.screen-foot', {}, dots, h('div.foot-actions', {}, prevBtn, nextBtn)));
 

@@ -450,8 +450,8 @@ export function squareIndex(name, files, ranks) {
   return (ranks - Number(name.slice(1))) * files + (name.charCodeAt(0) - 97);
 }
 
-// A small picture of an 8×8 position, not a control (the variant cards on the
-// new game screen): plain tiles, so a card can be one button. `hidden` and
+// A small picture of an 8×8 position, not a control (the variant tiles on the
+// new game screen): plain squares, so a tile can be one button. `hidden` and
 // `goals` are as in Board.update.
 export function miniBoard({ pieces, hidden = null, goals = null }) {
   return h('div.board.mini', { 'aria-hidden': 'true' },

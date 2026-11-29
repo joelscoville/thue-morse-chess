@@ -74,7 +74,6 @@ export function unfinishedGame() {
 
 const DEFAULT_PREFS = {
   coords: true,
-  introSeen: false,
   setup: { opponent: 'bot', you: 'w', level: 'normal', view: 'turn', clock: 'none', variant: 'standard', start: 'usual' },
 };
 
