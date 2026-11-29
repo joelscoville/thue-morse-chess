@@ -677,4 +677,15 @@ test('fog bot: seeing the enemy king off its home square ends its castling right
   assert.strictEqual(Search.believe([s0, s1, s2, s3], 'w').castle.b.k, null);
 });
 
+test('levels: easy lets a hanging queen go, normal takes it; both stay safe', () => {
+  // Ply 3 is White's single move; Black's queen on d5 is loose to the knight on c3.
+  const s = TM.fromBoard(boardOf({ e1: 'wk', c3: 'wn', a2: 'wp', h2: 'wp', d5: 'bq', e8: 'bk', a7: 'bp', h7: 'bp' }), 3);
+  for (let i = 0; i < 5; i++) {
+    const n = Search.chooseMove(s, 'normal');
+    assert.strictEqual(TM.squareName(n.from) + TM.squareName(n.to), 'c3d5', 'normal takes the queen');
+    const e = Search.chooseMove(s, 'easy');
+    assert.notStrictEqual(TM.squareName(e.to), 'd5', 'easy leaves it');
+  }
+});
+
 console.log('\n' + passed + ' tests passed');

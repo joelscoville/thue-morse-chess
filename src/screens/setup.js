@@ -18,10 +18,10 @@ export const VIEWS = [
 // Bot strengths, described by what playing them is like (how each one plays
 // is in LEVELS in search.js).
 const LEVELS = [
-  ['easy', 'easy', 'plays solidly but keeps the game going: good for getting to grips with the variant.'],
-  ['normal', 'normal', 'keeps things balanced and sometimes misses a double-move attack.'],
-  ['hard', 'hard', 'plays to win and rarely misses a double-move attack.'],
-  ['expert', 'expert', 'the strongest: searches several turns ahead.'],
+  ['easy', 'easy', 'defends well but lets your mistakes go: good for getting to grips with the variant.'],
+  ['normal', 'normal', 'defends as well as easy and punishes mistakes, but doesn’t chase a forced win.'],
+  ['hard', 'hard', 'plays to win: finds forced wins a few moves ahead.'],
+  ['expert', 'expert', 'the strongest: searches as far ahead as it can in its time.'],
 ];
 
 // Variants, played on top of the Thue–Morse turn order, as rows of a grid.

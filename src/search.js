@@ -232,28 +232,30 @@ export function analyse(state, { depth = 4, timeMs = Infinity, onDepth } = {}) {
   return result;
 }
 
-// Bot strength. Below expert, a bot scores each of its moves one of two ways:
-// attentive, with a short search after it, and the move it settles on checked
-// a little deeper for a forced loss of its king (in this variant, usually a
-// double move: a check, then taking the king); or, on the `careless` share of
-// turns, by the position right after its own move only, which misses whatever
-// the opponent can do next.
-//
-// Easy and normal don't press for a win. They steer toward a small edge
-// (`aim`, in centipawns) rather than the biggest one, so games stay close
-// and last, and they only win when it is right in front of them: the king
-// can be taken this turn. Easy also never wins before ply `winFrom`.
-//   easy    attentive until `winFrom` (so it doesn't throw the game either),
-//           then careless on most turns
-//   normal  careless on most turns
-//   hard    careless on a few, and plays for the biggest edge
-//   expert  a full search, up to 6 plies deep
-// Then each picks at random among moves within `slack` of its goal.
+// Bot strength. Two things set the levels apart:
+//   defence  not walking into a lost king or obvious material losses
+//   offence  taking what the opponent gives away, and going for the win
+// Easy and normal defend alike: each move is scored with a short search after
+// it, and the one picked is checked a little deeper for a forced loss of the
+// king (in this variant, usually a double move: a check, then taking the
+// king). They differ in offence:
+//   easy    doesn't punish mistakes: it steers toward a small edge (`aim`, in
+//           centipawns) rather than the biggest, so a blundered piece is often
+//           left alone; it wins only when the king can be taken this turn, and
+//           never before ply `winFrom`
+//   normal  punishes mistakes: plays for the biggest edge, but it too wins only
+//           when the king can be taken this turn (`plainWins`), not by a
+//           forced sequence
+//   hard    a full search, 3 plies deep (and the safety check): finds forced wins
+//   expert  a full search, as deep as its time allows
+// Easy and normal pick at random among moves within `slack` of their goal.
 export const LEVELS = {
-  easy: { careless: 0.9, slack: 60, aim: 100, winFrom: 50 },
-  normal: { careless: 0.75, slack: 60, aim: 150 },
-  hard: { careless: 0.25, slack: 30 },
-  expert: { depth: 6, timeMs: 2500 },
+  easy: { slack: 80, aim: 100, winFrom: 50 },
+  normal: { slack: 60, plainWins: true },
+  hard: { depth: 3, timeMs: 1200 },
+  expert: { depth: 20, timeMs: 2500 },
+  // Not offered: what hard and expert fall back on (see chooseMove).
+  strongest: { slack: 0 },
 };
 const ATTENTIVE = { depth: 2, qDepth: 2, timeMs: 1000, safetyDepth: 4, safetyMs: 600 };
 // Crazyhouse has a hundred or more moves a side (the drops), so the same
@@ -261,34 +263,47 @@ const ATTENTIVE = { depth: 2, qDepth: 2, timeMs: 1000, safetyDepth: 4, safetyMs:
 const ATTENTIVE_DROPS = { ...ATTENTIVE, timeMs: 2000, safetyMs: 1500 };
 
 export function chooseMove(state, level = 'normal', random = Math.random) {
-  const { careless, slack, aim, depth, timeMs, winFrom = 0 } = LEVELS[level];
+  const { slack, aim, plainWins = false, depth, timeMs, winFrom = 0 } = LEVELS[level];
   const moves = legalMoves(state);
   if (moves.length === 0) return null;
-  if (depth) return analyse(state, { depth, timeMs }).move;
-
   const me = sideAt(state.ply);
   const budget = state.hands ? ATTENTIVE_DROPS : ATTENTIVE;
+  if (depth) {
+    // A full search. If it got as deep as the safety check looks, it has seen
+    // everything that check would; if not (crazyhouse's many drops can stop
+    // it short), its move gets the same check, so a stronger level never
+    // defends worse than a weaker one. Failing that, it chooses as the lower
+    // levels do, playing for the biggest edge.
+    const r = analyse(state, { depth, timeMs });
+    if (r.depth >= budget.safetyDepth || isMateScore(r.score)) return r.move;
+    const after = makeMove(state, r.move);
+    try {
+      if (after.winner || !losesKing(new Searcher(Date.now() + budget.safetyMs, budget.qDepth), after, me)) return r.move;
+    } catch (e) {
+      if (e !== TIMEOUT) throw e;
+    }
+    return chooseMove(state, 'strongest', random);
+  }
+
   const mine = (score) => (me === 'w' ? score : -score);
   const holdingBack = state.ply < winFrom;
-  const attentive = holdingBack || random() >= careless;
   const scored = moves.map((m) => {
     const after = makeMove(state, m);
     return { m, after, s: mine(evaluate(after)) };
   });
 
-  let searcher = null;
   let pool = scored;
-  if (attentive) {
-    // Score each move with a short search, likeliest first, within a time
-    // budget. Moves it doesn't reach are dropped (unless none were reached).
-    scored.sort((x, y) => y.s - x.s);
-    searcher = new Searcher(Date.now() + budget.timeMs, budget.qDepth);
+  // Score each move with a short search, likeliest first, within a time
+  // budget. Moves it doesn't reach are dropped (unless none were reached).
+  scored.sort((x, y) => y.s - x.s);
+  const searcher = new Searcher(Date.now() + budget.timeMs, budget.qDepth);
+  {
     let reached = 0;
     // A move needs an exact score only if it could be picked: near the goal
     // found so far. Below a floor well under that (more than twice the slack),
     // the search only has to show the move is worse, which is much quicker.
     // (Wins a level leaves out don't move the goal.)
-    const leaveOutWins = aim != null || holdingBack;
+    const leaveOutWins = aim != null || plainWins || holdingBack;
     let goal = -Infinity;
     try {
       for (const x of scored) {
@@ -308,19 +323,18 @@ export function chooseMove(state, level = 'normal', random = Math.random) {
     if (pool.some((x) => !x.bound)) pool = pool.filter((x) => !x.bound);
   }
 
-  if (aim != null && !holdingBack) {
+  if ((aim != null || plainWins) && !holdingBack) {
     // The only wins it goes for are in plain sight: the king can be taken this turn.
     const plain = pool.find((x) => winsThisTurn(x.after, me));
     if (plain) return plain.m;
   }
 
-  // Pick a move; when attentive, make sure it doesn't lose the king by force a
-  // little further ahead than the short search sees. If it does, mark it lost
-  // and pick again.
-  if (searcher) searcher.deadline = Date.now() + budget.safetyMs;
+  // Pick a move, and make sure it doesn't lose the king by force a little
+  // further ahead. If it does, mark it lost and pick again.
+  searcher.deadline = Date.now() + budget.safetyMs;
   for (;;) {
-    const x = pick(pool, { aim, slack, holdingBack }, random);
-    if (!searcher || x.s <= -MATE_ZONE) return x.m;
+    const x = pick(pool, { aim, slack, leaveOutWins: aim != null || plainWins || holdingBack }, random);
+    if (x.s <= -MATE_ZONE) return x.m;
     try {
       if (!losesKing(searcher, x.after, me)) return x.m;
     } catch (e) {
@@ -333,11 +347,11 @@ export function chooseMove(state, level = 'normal', random = Math.random) {
 
 // One move from `pool` ({ m, s } with s from the mover's view): among the
 // moves within `slack` of the goal, at random. The goal is the best score or,
-// for a level with an `aim`, no more than that. Levels with an aim, and easy
-// while holding back, leave out wins (unless every other move loses); a win
-// otherwise is taken by the fastest route.
-function pick(pool, { aim, slack, holdingBack }, random) {
-  if (aim != null || holdingBack) {
+// for a level with an `aim`, no more than that. Levels that only win in plain
+// sight, and easy while holding back, leave out forced wins (unless every
+// other move loses); otherwise a win is taken by the fastest route.
+function pick(pool, { aim, slack, leaveOutWins }, random) {
+  if (leaveOutWins) {
     const calm = pool.filter((x) => x.s < MATE_ZONE);
     if (calm.some((x) => x.s > -MATE_ZONE)) pool = calm;
   }
