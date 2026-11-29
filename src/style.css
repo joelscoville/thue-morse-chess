@@ -16,6 +16,7 @@
   --accent-soft: rgba(240, 83, 63, 0.28);
   --best: #4f9a45;
   --draw: #e0961c; /* the user's own arrows and circles, and premoves */
+  --fog: #a3a29c; /* fog of war: squares out of sight */
   /* White and black as the sides, not as text colours: the same in dark mode. */
   --side-w: #ffffff;
   --side-b: #141414;
@@ -41,6 +42,7 @@
     --sq-light: #deded8;
     --hatch: #7c7c78;
     --accent-soft: rgba(240, 83, 63, 0.35);
+    --fog: #45453f;
     color-scheme: dark;
   }
 }
@@ -54,10 +56,13 @@
   --sq-light: #deded8;
   --hatch: #7c7c78;
   --accent-soft: rgba(240, 83, 63, 0.35);
+  --fog: #45453f;
   color-scheme: dark;
 }
 
 * { box-sizing: border-box; }
+/* Read by screen readers, not shown. */
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 [hidden] { display: none !important; }
 
 html, body {
@@ -144,6 +149,11 @@ h1[tabindex="-1"]:focus { outline: none; } /* focused only as a starting point *
   text-overflow: ellipsis;
 }
 
+/* A game's title: the variant, and under it who plays whom. */
+.screen-title.two-line { display: flex; flex-direction: column; min-width: 0; line-height: 1.1; }
+.title-main, .title-sub { overflow: hidden; text-overflow: ellipsis; }
+.title-sub { font-size: 16px; font-weight: 500; letter-spacing: 0; color: var(--muted); }
+
 .topbar-actions { display: flex; gap: 4px; }
 .topbar-actions .icon-btn { margin-left: 0; }
 .icon-btn[aria-pressed="true"] { background: var(--ink); color: var(--paper); }
@@ -207,7 +217,7 @@ h1[tabindex="-1"]:focus { outline: none; } /* focused only as a starting point *
 }
 
 .foot-actions { display: flex; gap: 10px; }
-.foot-actions .btn { flex: 1; }
+.foot-actions .btn { flex: 1; padding-left: 8px; padding-right: 8px; white-space: nowrap; }
 
 .note { margin: 0; color: var(--muted); font-size: 15px; }
 
@@ -314,10 +324,14 @@ h1[tabindex="-1"]:focus { outline: none; } /* focused only as a starting point *
 .table > .player { width: min(100cqw, calc(100cqh - var(--bars))); }
 
 /* Captured pieces beside a player's name. */
-.captured { display: flex; flex-wrap: wrap; min-width: 0; }
+/* One of each kind, with a count when more than one. */
+.captured { display: flex; gap: 3px; min-width: 0; overflow: hidden; }
 /* A light backing, so captured black pieces stay visible in dark mode. */
-.captured:not(:empty) { background: var(--sq-light); padding: 1px 7px 1px 2px; }
-.captured img { width: 18px; height: 18px; margin-right: -5px; }
+.captured:not(:empty) { background: var(--sq-light); padding: 1px 5px 1px 2px; }
+.cap { flex: none; display: inline-flex; align-items: center; }
+.cap img { width: 18px; height: 18px; }
+/* On the light backing in both themes, so a fixed dark grey. */
+.cap-count { margin-left: 1px; color: #55544f; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
 
 /* Moves so far: one scrolling line under the board, newest at the right.
    Swiped on touch screens; with a mouse, a thin scrollbar shows and the
@@ -598,6 +612,8 @@ h1[tabindex="-1"]:focus { outline: none; } /* focused only as a starting point *
 .player .strip { --chip: clamp(18px, calc((100cqw - 100px) / 8), 38px); --ring: 2px; }
 .player .strip .turn-label { display: none; }
 .table.mirror { --bars: calc(176px + var(--history)); }
+/* Crazyhouse: a pocket (40px) is taller than a bar's name row. */
+.table.mirror.drops { --bars: calc(188px + var(--history)); }
 .table.mirror .player { flex-wrap: wrap; }
 
 
@@ -624,7 +640,26 @@ h1[tabindex="-1"]:focus { outline: none; } /* focused only as a starting point *
 .side-mark.small { width: 16px; height: 16px; border-width: 1.5px; }
 .player-name { font-size: 18px; font-weight: 600; }
 .player-lead { font-size: 15px; color: var(--muted); }
-.player-status { margin-left: auto; font-size: 15px; font-weight: 500; padding: 3px 10px; color: var(--muted); }
+.player-status {
+  margin-left: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 15px;
+  font-weight: 500;
+  padding: 3px 10px;
+  color: var(--muted);
+}
+.player-status:empty { padding: 0; }
+/* Face to face, a bar's first row: one line, the status shortening first. */
+.player-top { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; }
+.player-top .player-status { flex-shrink: 4; }
+/* Crazyhouse face to face on the narrowest phones: "to move" alone, so the
+   pocket keeps full-size pieces (the strip below shows which of two moves). */
+@container (max-width: 300px) {
+  .table.mirror.drops .status-run { display: none; }
+}
 .player-status.active { background: var(--ink); color: var(--paper); }
 .player-status.alert { background: var(--accent); color: #fff; }
 /* Two-player clock: the running one is solid; coral when low. */
@@ -645,10 +680,10 @@ h1[tabindex="-1"]:focus { outline: none; } /* focused only as a starting point *
 
 .toolbar {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr; /* as many equal columns as there are tools */
   border-top: 2px solid var(--ink);
 }
-.review-controls { grid-template-columns: repeat(5, 1fr); }
 
 .tool {
   display: flex;
@@ -688,12 +723,14 @@ h1[tabindex="-1"]:focus { outline: none; } /* focused only as a starting point *
   font-size: 15px;
   font-weight: 500;
   text-align: center;
-  transform: translate(-50%, calc(-50% + 8px));
+  /* Centred with `translate`, which applies after `rotate`: so the upside-down
+     message (face to face) turns in place rather than about a shifted point. */
+  translate: -50% calc(-50% + 8px);
   opacity: 0;
-  transition: opacity 160ms, transform 160ms;
+  transition: opacity 160ms, translate 160ms;
   pointer-events: none;
 }
-.toast.show { opacity: 1; transform: translate(-50%, -50%); }
+.toast.show { opacity: 1; translate: -50% -50%; }
 .toast.upside-down { rotate: 180deg; }
 
 /* ---------- Review ---------- */
@@ -944,6 +981,7 @@ h1[tabindex="-1"]:focus { outline: none; } /* focused only as a starting point *
   container-type: inline-size;
 }
 .review-table .board-row { width: min(100cqw, calc(100dvh - 400px)); margin: 0 auto; }
+.review.drops .review-table .board-row { width: min(100cqw, calc(100dvh - 452px)); } /* room for the hands */
 
 .position-info { flex: none; display: flex; flex-direction: column; gap: 2px; padding-bottom: 6px; }
 .next-turns { display: flex; align-items: center; gap: 10px; min-height: 30px; }
@@ -951,6 +989,100 @@ h1[tabindex="-1"]:focus { outline: none; } /* focused only as a starting point *
 .next-turns .turn-label { font-size: 12px; margin-top: 2px; }
 
 /* ---------- Wide screens: board on the left, everything else beside it ---------- */
+
+/* ---------- Variants ---------- */
+
+/* Fog of war: a square out of sight is a flat cloud, light or dark alike. */
+.sq.fog, .sq.dark.fog {
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.16) 1px, transparent 1.6px) 0 0 / 7px 7px, var(--fog);
+}
+/* King of the hill's centre and racing kings' 8th rank: a ring inside the square. */
+.sq.goal { box-shadow: inset 0 0 0 3px rgba(240, 83, 63, 0.6); }
+
+/* Crazyhouse: the pieces in hand, on light tiles like the board's, joined
+   into one strip. Pressed and dragged onto the board, or tapped then a square
+   tapped. */
+/* Wide enough for a full pocket and a clock (about 330px), else as wide as the
+   board; never wider than the table. (Face to face, bars are full width anyway.) */
+.table.drops:not(.mirror) > .player { width: min(100cqw, max(calc(100cqh - var(--bars)), 330px)); }
+.pocket { display: flex; min-width: 0; flex: 0 1 auto; }
+.pocket-piece {
+  position: relative;
+  flex: 0 1 40px;
+  min-width: 34px;
+  aspect-ratio: 1;
+  display: grid;
+  place-items: center;
+  padding: 1px;
+  border: 2px solid var(--ink);
+  background: var(--sq-light);
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+  cursor: grab;
+}
+.pocket-piece + .pocket-piece { margin-left: -2px; }
+.pocket-piece:disabled { opacity: 1; cursor: default; }
+.pocket-piece img { width: 100%; height: 100%; pointer-events: none; -webkit-user-drag: none; }
+.pocket-piece[aria-pressed="true"] { z-index: 1; box-shadow: inset 0 0 0 3px var(--side-b); background: #c9c9c3; }
+.pocket-piece.premove { z-index: 1; box-shadow: inset 0 0 0 3px var(--draw); }
+.pocket-count {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  min-width: 15px;
+  padding: 0 2px;
+  background: var(--side-b);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 15px;
+  text-align: center;
+}
+/* Review: what each side holds. */
+/* "in hand" beside two lines, one per side (each fits: five kinds at most). */
+.hands { display: grid; grid-template-columns: auto 1fr; align-items: center; column-gap: 10px; row-gap: 3px; }
+.hands .hand.second { grid-column: 2; }
+.hand { justify-self: start; display: inline-flex; align-items: center; gap: 2px; padding-right: 4px; background: var(--sq-light); }
+.hand .side-mark { margin-right: 2px; }
+.hand .cap img { width: 20px; height: 20px; }
+
+/* Fog of war: a move out of sight, in the move list. */
+.side-mark.unseen { background: var(--fog); border-style: dashed; }
+
+/* Fog of war, two players: covers the table while the device changes hands. */
+.curtain {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 24px;
+  background: var(--paper);
+  text-align: center;
+}
+.curtain p { margin: 0; }
+.table.covered > :not(.curtain) { visibility: hidden; }
+
+/* Board view picker (two players): a sheet over the bottom of the screen. */
+.view-sheet {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  background: var(--paper);
+  border-top: 2px solid var(--ink);
+  box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.12);
+}
+.curtain-head { font-size: 28px; font-weight: 600; }
+.curtain-sub { max-width: 30ch; color: var(--muted); }
 
 @media (min-width: 900px) and (min-height: 560px) {
   .screen.play,
@@ -976,7 +1108,10 @@ h1[tabindex="-1"]:focus { outline: none; } /* focused only as a starting point *
   .play .strip-slot .strip { justify-content: flex-start; }
   .play .strip-slot .turn-note { text-align: left; }
   .play .play-foot { padding-top: 0; }
-  .play .toolbar { grid-template-columns: 1fr; border-top: 0; gap: 8px; }
+  .play .toolbar { grid-auto-flow: row; grid-template-columns: 1fr; border-top: 0; gap: 8px; }
+  /* Beside the board there is room: the board view picker sits in the column. */
+  .view-sheet { position: static; padding: 0 0 12px; border: 0; background: none; box-shadow: none; }
+
   .play .tool { flex-direction: row; justify-content: flex-start; gap: 14px; min-height: 52px; padding: 8px 16px; border: 2px solid var(--ink); font-size: 17px; }
   .move { font-size: 16px; }
 
@@ -988,7 +1123,7 @@ h1[tabindex="-1"]:focus { outline: none; } /* focused only as a starting point *
     min-height: 0;
   }
   .review .review-table { grid-column: 1; grid-row: 2 / 4; container-type: size; }
-  .review-table .board-row { width: min(100cqw, calc(100cqh + 28px)); }
+  .review-table .board-row, .review.drops .review-table .board-row { width: min(100cqw, calc(100cqh + 28px)); }
   .review .move-scroll { flex: 1 1 auto; }
 
   .home { flex-direction: row; align-items: center; max-width: 1000px; gap: 80px; }
@@ -1005,7 +1140,11 @@ h1[tabindex="-1"]:focus { outline: none; } /* focused only as a starting point *
   .strip-slot .strip { --chip: 36px; }
   .player { min-height: 34px; }
   .table { --bars: calc(68px + var(--history)); }
-  .review-table .board-row { width: min(100cqw, calc(100dvh - 410px)); }
+  .table.drops { --bars: calc(84px + var(--history)); }
+  /* The review board takes the height the rest leaves, whatever it shows. */
+  .review .review-table { flex: 1 1 0; min-height: 0; container-type: size; }
+  .review-table .board-row, .review.drops .review-table .board-row { width: min(100cqw, calc(100cqh + 28px)); }
+  .review .move-scroll { flex: 0 0 70px; }
   .review .info-sub.hint { display: none; }
   .review .acc-value { font-size: 19px; }
   .tool { min-height: 52px; }
@@ -1017,8 +1156,12 @@ h1[tabindex="-1"]:focus { outline: none; } /* focused only as a starting point *
 }
 
 /* Phones with the browser's toolbars showing (an iPhone SE in Safari is
-   375×548): a tighter lesson, so it fits without scrolling. */
+   375×548): a tighter lesson, so it fits without scrolling; and in review,
+   each side's accuracy on one line (the move list marks each blunder and
+   mistake), so the board gets the room. */
 @media (max-height: 620px) {
+  .review .acc-tags, .review .acc-value small { display: none; }
+  .review .acc { grid-template-columns: auto auto 1fr; }
   .lesson { gap: 6px; }
   .lesson-stage { gap: 6px; }
   .lesson-title { margin: 2px 0 0; font-size: 24px; }
@@ -1044,15 +1187,19 @@ h1[tabindex="-1"]:focus { outline: none; } /* focused only as a starting point *
   .play .table { grid-column: 1; grid-row: 1 / 3; width: calc(100dvh - var(--bars) - 12px); }
   /* Face to face each bar has two rows; the move history gives way to the board. */
   .play .table.mirror { width: calc(100dvh - 12px); --history: 0px; }
+  /* Crazyhouse: wider than the board, so the bars fit the pockets. */
+  .play .table.drops:not(.mirror) { width: calc(100dvh - var(--bars) + 64px); }
   .table.mirror .history-scroll { display: none; }
   .play .play-side { grid-column: 2; grid-row: 2; display: flex; flex-direction: column; gap: 8px; min-height: 0; overflow-y: auto; }
   .play .strip-slot { height: auto; min-height: 0; align-items: flex-start; }
   .play .strip-slot .strip { --chip: 32px; justify-content: flex-start; }
   .play .strip-slot .turn-note { text-align: left; }
   .play .play-foot { padding-top: 0; margin-top: auto; }
+  .view-sheet { position: static; padding: 0 0 12px; border: 0; background: none; box-shadow: none; }
+
 
   .review .review-table { grid-column: 1; grid-row: 1 / 3; container-type: size; width: min(calc(100dvh + 16px), 52vw); }
-  .review-table .board-row { width: min(100cqw, calc(100cqh + 28px)); }
+  .review-table .board-row, .review.drops .review-table .board-row { width: min(100cqw, calc(100cqh + 28px)); }
   .review .side { grid-column: 2; grid-row: 2; display: flex; flex-direction: column; min-height: 0; }
   .review .move-scroll { flex: 1 1 auto; min-height: 0; }
   .review .info-sub.hint { display: none; }

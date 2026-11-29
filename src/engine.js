@@ -1,4 +1,4 @@
-// Rules of Thue–Morse chess.
+// Rules of Thue–Morse chess, and the variants played on top of it.
 //
 // It is normal chess with one change: the turn order. Ply n belongs to White
 // when n has an even number of 1-bits, otherwise to Black:
@@ -18,11 +18,55 @@
 //  - Checkmate wins, stalemate draws. Castling can't go out of, through or into
 //    check. Pawns always promote to a queen. MAX_PLIES moves in total is a draw.
 //
+// Variants (VARIANTS below) change the rules on top of that turn order:
+//
+//  crazyhouse   A captured piece joins the capturer's side, "in hand", and
+//               can be dropped on an empty square instead of a move (pawns not
+//               on the first or last rank). A promoted piece goes back to
+//               being a pawn when captured. A piece dropped on the first of
+//               two moves can't move on the second: otherwise every double
+//               move could drop a check and then take the king.
+//  koth         King of the hill: you also win when your turn ends with your
+//               king on d4, d5, e4 or e5 (at the end, since that is when a turn
+//               is judged legal).
+//  fog          Fog of war: each side sees only its own pieces and the squares
+//               they could move to or capture on (see visibleSquares). There is
+//               no check: any move is allowed, castling only needs empty
+//               squares, and the kings may come close. Taking the king wins.
+//               En passant only takes a pawn you can see.
+//  horde        White has 36 pawns and no king; Black wins by taking them all.
+//               White's pawns on the first rank may also move two squares.
+//  racing       Racing kings: no pawns, and no move may put either king in
+//               check, so neither can be taken. The first king to the 8th rank
+//               wins. Getting there on the first move of a pair (whose second
+//               move is the opponent's), the opponent can get there too with
+//               that move and draw.
+//
+// Chess960 is a starting position rather than a rule (start960): the back
+// rank is shuffled, the same for both sides. Castling then puts the king and
+// rook where they go in normal chess, and is played by moving the king onto
+// its own rook. It combines with standard, crazyhouse, koth and fog.
+//
 // Board: an array of 64 squares, index 0 = a8, 7 = h8, 56 = a1, 63 = h1.
 // A piece is a two-letter string: colour ('w'|'b') then type ('p','n','b','r','q','k').
 
 export const MAX_PLIES = 300;
 export const KING_GAP = 2;
+
+export const VARIANTS = {
+  standard: { name: 'standard', allows960: true },
+  crazyhouse: { name: 'crazyhouse', drops: true, allows960: true },
+  koth: { name: 'king of the hill', hill: true, allows960: true },
+  fog: { name: 'fog of war', fog: true, allows960: true },
+  horde: { name: 'horde', horde: true },
+  racing: { name: 'racing kings', race: true },
+};
+export const rulesOf = (state) => VARIANTS[state.variant] || VARIANTS.standard;
+
+// The centre squares of king of the hill: d5, e5, d4, e4.
+export const HILL = [27, 28, 35, 36];
+// The standard back rank is position 518 of the 960.
+export const STANDARD_960 = 518;
 
 const BACK_RANK = ['r', 'n', 'b', 'q', 'k', 'b', 'n', 'r'];
 const KNIGHT_STEPS = [[-2, -1], [-2, 1], [-1, -2], [-1, 2], [1, -2], [1, 2], [2, -1], [2, 1]];
@@ -30,8 +74,14 @@ const KING_STEPS = [[-1, -1], [-1, 0], [-1, 1], [0, -1], [0, 1], [1, -1], [1, 0]
 const ROOK_DIRS = [[-1, 0], [1, 0], [0, -1], [0, 1]];
 const BISHOP_DIRS = [[-1, -1], [-1, 1], [1, -1], [1, 1]];
 const QUEEN_DIRS = [...ROOK_DIRS, ...BISHOP_DIRS];
-// Squares whose rook carries a castling right: [square, colour, wing]
-const ROOK_HOMES = [[0, 'b', 'q'], [7, 'b', 'k'], [56, 'w', 'q'], [63, 'w', 'k']];
+
+// Drops (crazyhouse) are moves whose `from` is DROP + the index of the piece
+// type in HAND_TYPES, so a move is still a [from, to] pair of numbers.
+export const DROP = 64;
+export const HAND_TYPES = ['p', 'n', 'b', 'r', 'q'];
+export const dropFrom = (type) => DROP + HAND_TYPES.indexOf(type);
+export const isDrop = (from) => from >= DROP;
+const emptyHand = () => ({ p: 0, n: 0, b: 0, r: 0, q: 0 });
 
 // ---------- Turn order ----------
 
@@ -128,56 +178,136 @@ function kingsTooClose(board) {
 
 // ---------- States ----------
 
-// A state is { board, ply, castle, ep, winner, reason, last }.
-//   castle: { w: { k, q }, b: { k, q } } rights still available
-//   ep:     { sq, pawn, side } after a two-square pawn push, else null
-//   winner: null while playing, then 'w', 'b' or 'draw', with `reason`
-//   last:   the move that led here
+// A state is { board, ply, castle, ep, winner, reason, last, variant, ... }.
+//   castle:   { w: { k, q }, b: { k, q } }: for each side and wing, the square
+//             of the rook it may still castle with, or null
+//   ep:       { sq, pawn, side } after a two-square pawn push, else null
+//   winner:   null while playing, then 'w', 'b' or 'draw', with `reason`
+//   last:     the move that led here
+//   variant:  a key of VARIANTS; c960: whether castling is played king-onto-rook
+//   hands:    crazyhouse, { w: { p, n, b, r, q }, b: {...} } pieces in hand
+//   promoted: crazyhouse, squares of pieces that were pawns
+//   dropped:  crazyhouse, the square of a piece just dropped on the first of
+//             two moves (it can't move on the second), else null
+//   race:     racing kings, the side that reached the 8th rank on the first
+//             move of a pair, while the other side has its reply
 
-export function fromBoard(board, ply = 0, castle = null, ep = null) {
+// Castling rights may be given as booleans (the usual rook squares) or squares.
+const ROOK_HOME = { w: { k: 63, q: 56 }, b: { k: 7, q: 0 } };
+function castleRights(castle) {
+  const out = { w: { k: null, q: null }, b: { k: null, q: null } };
+  if (!castle) return out;
+  for (const side of ['w', 'b']) {
+    for (const wing of ['k', 'q']) {
+      const v = castle[side]?.[wing];
+      out[side][wing] = v === true ? ROOK_HOME[side][wing] : typeof v === 'number' ? v : null;
+    }
+  }
+  return out;
+}
+
+// A position from a board. `extra` sets the variant and its state (see above).
+export function fromBoard(board, ply = 0, castle = null, ep = null, extra = {}) {
+  const variant = VARIANTS[extra.variant] ? extra.variant : 'standard';
+  const drops = VARIANTS[variant].drops;
   return settle({
     board: board.slice(),
     ply,
-    castle: castle || { w: { k: false, q: false }, b: { k: false, q: false } },
+    castle: castleRights(castle),
     ep,
     winner: null,
     reason: null,
     last: null,
+    variant,
+    c960: !!extra.c960,
+    hands: drops ? { w: { ...emptyHand(), ...extra.hands?.w }, b: { ...emptyHand(), ...extra.hands?.b } } : null,
+    promoted: drops ? (extra.promoted || []).slice() : null,
+    dropped: extra.dropped ?? null,
+    race: extra.race ?? null,
   });
 }
 
-export function initialState() {
+// The same position, but with `ply` to play (so another side may be to move)
+// and optionally another board: for premoves and the fog-of-war bot's guess.
+export function withPly(state, ply, board = state.board) {
+  return fromBoard(board, ply, state.castle, null, {
+    variant: state.variant, c960: state.c960, hands: state.hands, promoted: state.promoted,
+  });
+}
+
+// The back rank of Chess960 position `n` (0..959; 518 is the usual one).
+export function rank960(n) {
+  const rank = new Array(8).fill(null);
+  let q = n;
+  rank[(q % 4) * 2 + 1] = 'b'; q = Math.floor(q / 4); // light-square bishop: b, d, f or h
+  rank[(q % 4) * 2] = 'b'; q = Math.floor(q / 4); // dark-square bishop: a, c, e or g
+  const empties = () => rank.map((p, i) => (p ? -1 : i)).filter((i) => i >= 0);
+  rank[empties()[q % 6]] = 'q'; q = Math.floor(q / 6);
+  const KNIGHTS = [[0, 1], [0, 2], [0, 3], [0, 4], [1, 2], [1, 3], [1, 4], [2, 3], [2, 4], [3, 4]];
+  const e = empties();
+  for (const k of KNIGHTS[q]) rank[e[k]] = 'n';
+  const [a, b, c] = empties(); // the king goes between the rooks
+  rank[a] = 'r'; rank[b] = 'k'; rank[c] = 'r';
+  return rank;
+}
+
+// The starting position. `setup` is { variant, start }: start is a Chess960
+// number, or null for the usual back rank.
+export function initialState(setup = {}) {
+  const variant = VARIANTS[setup.variant] ? setup.variant : 'standard';
+  const rules = VARIANTS[variant];
   const board = new Array(64).fill(null);
-  BACK_RANK.forEach((type, c) => {
+  if (rules.race) {
+    // White on the right half, Black on the left, both on the first two ranks.
+    'krbnNBRK'.split('').forEach((p, c) => { board[48 + c] = (p === p.toUpperCase() ? 'w' : 'b') + p.toLowerCase(); });
+    'qrbnNBRQ'.split('').forEach((p, c) => { board[56 + c] = (p === p.toUpperCase() ? 'w' : 'b') + p.toLowerCase(); });
+    return fromBoard(board, 0, null, null, { variant });
+  }
+  // A Chess960 game castles king-onto-rook even when it drew the usual setup (#518).
+  const c960 = rules.allows960 && setup.start != null;
+  const rank = c960 ? rank960(setup.start) : BACK_RANK;
+  rank.forEach((type, c) => {
     board[c] = 'b' + type;
     board[8 + c] = 'bp';
     board[48 + c] = 'wp';
     board[56 + c] = 'w' + type;
   });
-  return fromBoard(board, 0, { w: { k: true, q: true }, b: { k: true, q: true } });
+  if (rules.horde) {
+    for (let sq = 32; sq < 64; sq++) board[sq] = 'wp';
+    for (const c of [1, 2, 5, 6]) board[24 + c] = 'wp';
+  }
+  const king = rank.indexOf('k');
+  const queenRook = rank.indexOf('r'), kingRook = rank.lastIndexOf('r');
+  const castle = {
+    w: rules.horde ? null : { k: 56 + kingRook, q: 56 + queenRook },
+    b: { k: kingRook, q: queenRook },
+  };
+  if (!(queenRook < king && king < kingRook)) throw new Error('bad back rank');
+  return fromBoard(board, 0, castle, null, { variant, c960 });
 }
 
 // After a move: if the side to move has no legal move, the game is over.
+// (Only whether there is one is checked here; the list is made when asked for.)
 function settle(state) {
   if (state.winner) return state;
   const side = sideAt(state.ply);
-  const moves = legalMoves(state);
-  if (moves.length === 0) {
-    return isInCheck(state.board, side)
+  if (!hasLegalMove(state)) {
+    // Racing kings: stuck while owing the reply, the side that got there wins.
+    if (state.race) return { ...state, winner: state.race, reason: 'race' };
+    return !rulesOf(state).fog && isInCheck(state.board, side)
       ? { ...state, winner: other(side), reason: 'checkmate' }
       : { ...state, winner: 'draw', reason: 'stalemate' };
   }
   // Mate or stalemate on the last allowed move still counts, so the limit
   // is only applied when there are moves left.
   if (state.ply >= MAX_PLIES) return { ...state, winner: 'draw', reason: 'move limit' };
-  state.moves = moves; // cached for legalMoves()
   return state;
 }
 
 // ---------- Move generation ----------
 
 function makeMoveObj(from, to, piece, captured = null) {
-  return { from, to, piece, captured, capSq: to, promo: null, ep: false, double: false, castle: null };
+  return { from, to, piece, captured, capSq: to, promo: null, ep: false, double: false, castle: null, drop: null };
 }
 
 function pawnMoves(state, side, from, out) {
@@ -199,14 +329,17 @@ function pawnMoves(state, side, from, out) {
   if (!board[one]) {
     push(one, null, false);
     const two = one + dir * 8;
-    if (r === (side === 'w' ? 6 : 1) && !board[two]) push(two, null, true);
+    // Horde: White's pawns on the first rank may move two squares as well.
+    const start = r === (side === 'w' ? 6 : 1) || (side === 'w' && r === 7 && rulesOf(state).horde);
+    if (start && !board[two]) push(two, null, true);
   }
   for (const dc of [-1, 1]) {
     if (!onBoard(r1, c + dc)) continue;
     const to = r1 * 8 + c + dc;
     const target = board[to];
     if (target && target[0] !== side) push(to, target, false);
-    else if (!target && ep && ep.side !== side && ep.sq === to) {
+    // (In fog of war only a pawn you can see: the move would give it away.)
+    else if (!target && ep && ep.side !== side && ep.sq === to && (!rulesOf(state).fog || visibleSquares(board, side)[ep.pawn])) {
       const m = makeMoveObj(from, to, piece, board[ep.pawn]);
       m.ep = true;
       m.capSq = ep.pawn;
@@ -239,33 +372,71 @@ function slideMoves(board, side, from, dirs, out) {
   }
 }
 
-// Not out of, through or into check, even on the first of two moves.
+// The king goes to the c or g file and the rook next to it on the inside, as in
+// normal chess, from wherever they start (Chess960). Every square either of
+// them crosses or lands on must be empty, apart from the two of them. Not out
+// of, through or into check, even on the first of two moves (except in fog of
+// war, where nobody can see check). Played as the king's two-square step, or in
+// Chess960 as the king moving onto the rook (the step can be an ordinary king
+// move there).
 function castleMoves(state, side, from, out) {
   const { board } = state;
-  const rights = state.castle[side];
-  const home = side === 'w' ? 60 : 4;
+  const row = side === 'w' ? 7 : 0;
+  if (from >> 3 !== row) return;
   const enemy = other(side);
-  if (from !== home || isAttacked(board, home, enemy)) return;
-  const safe = (...sqs) => sqs.every((s) => !board[s] && !isAttacked(board, s, enemy));
-
-  if (rights.k && board[home + 3] === side + 'r' && safe(home + 1, home + 2)) {
-    const m = makeMoveObj(from, home + 2, board[from]);
-    m.castle = { rookFrom: home + 3, rookTo: home + 1 };
-    out.push(m);
-  }
-  if (rights.q && board[home - 4] === side + 'r' && !board[home - 3] && safe(home - 1, home - 2)) {
-    const m = makeMoveObj(from, home - 2, board[from]);
-    m.castle = { rookFrom: home - 4, rookTo: home - 1 };
+  const rights = state.castle[side];
+  if (rights.k == null && rights.q == null) return;
+  const checks = !rulesOf(state).fog;
+  if (checks && isAttacked(board, from, enemy)) return;
+  for (const wing of ['k', 'q']) {
+    const rookFrom = state.castle[side][wing];
+    if (rookFrom == null || board[rookFrom] !== side + 'r') continue;
+    const kingTo = row * 8 + (wing === 'k' ? 6 : 2);
+    const rookTo = row * 8 + (wing === 'k' ? 5 : 3);
+    const lo = Math.min(from, kingTo, rookFrom, rookTo), hi = Math.max(from, kingTo, rookFrom, rookTo);
+    let ok = true;
+    for (let s = lo; s <= hi && ok; s++) if (s !== from && s !== rookFrom && board[s]) ok = false;
+    if (!ok) continue;
+    if (checks) {
+      const lifted = board.slice();
+      lifted[from] = null;
+      const step = kingTo > from ? 1 : -1;
+      for (let s = from + step; s !== kingTo && from !== kingTo && ok; s += step) if (isAttacked(lifted, s, enemy)) ok = false;
+      const after = lifted;
+      after[rookFrom] = null;
+      after[kingTo] = side + 'k';
+      after[rookTo] = side + 'r';
+      if (ok && isAttacked(after, kingTo, enemy)) ok = false;
+      if (!ok) continue;
+    }
+    const m = makeMoveObj(from, state.c960 ? rookFrom : kingTo, board[from]);
+    m.castle = { rookFrom, rookTo, kingTo, wing };
     out.push(m);
   }
 }
 
-function pseudoMoves(state, side) {
+function dropMoves(state, side, out) {
+  const hand = state.hands[side];
+  for (const type of HAND_TYPES) {
+    if (!hand[type]) continue;
+    const piece = side + type;
+    for (let to = 0; to < 64; to++) {
+      if (state.board[to]) continue;
+      if (type === 'p' && (to >> 3 === 0 || to >> 3 === 7)) continue;
+      const m = makeMoveObj(dropFrom(type), to, piece);
+      m.drop = type;
+      out.push(m);
+    }
+  }
+}
+
+// Every move by `side`, legal or not; drops (crazyhouse) unless `drops` is false.
+function pseudoMoves(state, side, drops = true) {
   const { board } = state;
   const out = [];
   for (let from = 0; from < 64; from++) {
     const piece = board[from];
-    if (!piece || piece[0] !== side) continue;
+    if (!piece || piece[0] !== side || from === state.dropped) continue;
     switch (piece[1]) {
       case 'p': pawnMoves(state, side, from, out); break;
       case 'n': stepMoves(board, side, from, KNIGHT_STEPS, out); break;
@@ -278,32 +449,86 @@ function pseudoMoves(state, side) {
         break;
     }
   }
+  if (drops && state.hands) dropMoves(state, side, out);
   return out;
 }
 
 // Legal = taking the king, or the mover moves again next ply, or the position
-// at the end of the mover's run has its king safe and the kings apart.
-export function legalMoves(state) {
-  if (state.winner) return [];
-  if (state.moves) return state.moves;
+// at the end of the mover's run has its king safe and the kings apart. Fog of
+// war allows every move; racing kings allows no move that leaves a king in
+// check, at any point.
+function legalityTest(state) {
+  const rules = rulesOf(state);
   const side = sideAt(state.ply);
+  if (rules.fog) return () => true;
+  if (rules.race) {
+    return (m) => {
+      const { board } = applyMove(state, m);
+      return !isInCheck(board, 'w') && !isInCheck(board, 'b');
+    };
+  }
   const movesAgain = sideAt(state.ply + 1) === side;
-  return pseudoMoves(state, side).filter((m) => {
-    if (m.captured?.[1] === 'k' || movesAgain) return true;
+  if (movesAgain) return () => true;
+  // Out of check, most moves can't put the king in check, so they needn't be
+  // tried: a drop (it neither moves the king nor uncovers a line to it), and a
+  // move by a piece that isn't on a line with its king (nothing to uncover).
+  // Only king moves change how close the kings are, so this holds while they
+  // are apart (the first of two moves may have brought them too close).
+  const king = kingSquare(state.board, side);
+  const inCheck = king >= 0 && isAttacked(state.board, king, other(side));
+  const safe = !inCheck && !kingsTooClose(state.board);
+  const inLine = (sq) => {
+    const dr = (sq >> 3) - (king >> 3), dc = (sq & 7) - (king & 7);
+    return dr === 0 || dc === 0 || Math.abs(dr) === Math.abs(dc);
+  };
+  return (m) => {
+    if (m.captured?.[1] === 'k') return true;
+    if (safe && (m.drop || (m.piece[1] !== 'k' && !m.ep && !inLine(m.from)))) return true;
+    // In check, a drop can only help by blocking, on a line from the king.
+    if (inCheck && m.drop && !inLine(m.to)) return false;
     const { board } = applyMove(state, m);
     return !isInCheck(board, side) && !kingsTooClose(board);
-  });
+  };
+}
+
+export function legalMoves(state) {
+  if (state.winner) return [];
+  if (!state.moves) state.moves = pseudoMoves(state, sideAt(state.ply)).filter(legalityTest(state)); // cached
+  return state.moves;
+}
+
+// Piece moves first: usually one is legal, and the drops needn't be made.
+function hasLegalMove(state) {
+  if (state.moves) return state.moves.length > 0;
+  const legal = legalityTest(state);
+  const side = sideAt(state.ply);
+  if (pseudoMoves(state, side, false).some(legal)) return true;
+  if (!state.hands) return false;
+  const drops = [];
+  dropMoves(state, side, drops);
+  return drops.some(legal);
+}
+
+// The legal captures and promotions, for the search's look past its depth
+// (drops are neither, so they aren't made).
+export function legalCaptures(state) {
+  if (state.winner) return [];
+  if (state.moves) return state.moves.filter((m) => m.captured || m.promo);
+  return pseudoMoves(state, sideAt(state.ply), false).filter((m) => m.captured || m.promo).filter(legalityTest(state));
 }
 
 // Why a move the piece could make is not allowed: 'check' (your king would be
-// left in check), 'kings' (the kings would end too close), or null when the
-// move is legal or isn't a move for that piece at all.
+// left in check), 'kings' (the kings would end too close), 'gives-check'
+// (racing kings), 'dropped' (crazyhouse: the piece was dropped this turn), or
+// null when the move is legal or isn't a move for that piece at all.
 export function illegalReason(state, from, to) {
   if (state.winner || findMove(state, from, to)) return null;
   const side = sideAt(state.ply);
+  if (from === state.dropped) return 'dropped';
   const m = pseudoMoves(state, side).find((x) => x.from === from && x.to === to);
   if (!m) return null;
   const { board } = applyMove(state, m);
+  if (rulesOf(state).race) return isInCheck(board, side) ? 'check' : 'gives-check';
   if (isInCheck(board, side)) return 'check';
   if (kingsTooClose(board)) return 'kings';
   return null;
@@ -313,9 +538,12 @@ export function illegalReason(state, from, to) {
 
 function nextCastle(castle, m) {
   const next = { w: { ...castle.w }, b: { ...castle.b } };
-  if (m.piece[1] === 'k') next[m.piece[0]] = { k: false, q: false };
-  for (const [sq, side, wing] of ROOK_HOMES) {
-    if (m.from === sq || m.to === sq) next[side][wing] = false;
+  if (m.piece[1] === 'k') next[m.piece[0]] = { k: null, q: null };
+  for (const side of ['w', 'b']) {
+    for (const wing of ['k', 'q']) {
+      const sq = next[side][wing];
+      if (sq != null && (sq === m.from || sq === m.to)) next[side][wing] = null; // the rook moved or was taken
+    }
   }
   return next;
 }
@@ -331,24 +559,67 @@ function nextEp(ep, m, board) {
 }
 
 function applyMove(state, m) {
+  const rules = rulesOf(state);
   const board = state.board.slice();
   const side = m.piece[0];
-  board[m.from] = null;
-  if (m.ep) board[m.capSq] = null;
-  board[m.to] = m.promo ? side + m.promo : m.piece;
   if (m.castle) {
-    board[m.castle.rookTo] = board[m.castle.rookFrom];
+    board[m.from] = null;
     board[m.castle.rookFrom] = null;
+    board[m.castle.kingTo] = side + 'k';
+    board[m.castle.rookTo] = side + 'r';
+  } else if (m.drop) {
+    board[m.to] = m.piece;
+  } else {
+    board[m.from] = null;
+    if (m.ep) board[m.capSq] = null;
+    board[m.to] = m.promo ? side + m.promo : m.piece;
   }
-  const kingTaken = m.captured?.[1] === 'k';
+  const movesAgain = sideAt(state.ply + 1) === side;
+
+  // Crazyhouse: the captured piece goes to the capturer's hand, as a pawn if
+  // it was promoted.
+  let { hands, promoted } = state;
+  if (rules.drops) {
+    hands = { w: { ...hands.w }, b: { ...hands.b } };
+    if (m.drop) hands[side][m.drop]--;
+    if (m.captured && m.captured[1] !== 'k') hands[side][promoted.includes(m.capSq) ? 'p' : m.captured[1]]++;
+    const wasPromoted = !m.castle && promoted.includes(m.from);
+    promoted = promoted.filter((s) => s !== m.capSq && s !== m.from);
+    if (m.promo || wasPromoted) promoted.push(m.to);
+  }
+
+  let winner = null, reason = null, race = null;
+  if (m.captured?.[1] === 'k') {
+    winner = side; reason = 'king captured';
+  } else if (rules.hill && !movesAgain && HILL.includes(kingSquare(board, side))) {
+    winner = side; reason = 'hill';
+  } else if (rules.horde && side === 'b' && !board.some((p) => p?.[0] === 'w')) {
+    winner = 'b'; reason = 'horde';
+  } else if (rules.race) {
+    const there = (s) => kingSquare(board, s) >> 3 === 0;
+    if (state.race) {
+      // This is the reply owed to the side that got there first.
+      winner = there(side) ? 'draw' : state.race;
+      reason = there(side) ? 'race draw' : 'race';
+    } else if (there(side)) {
+      // On the second move of a pair the opponent has had their move: a win.
+      if (state.ply % 2 === 1) { winner = side; reason = 'race'; } else race = side;
+    }
+  }
   return {
     board,
     ply: state.ply + 1,
     castle: nextCastle(state.castle, m),
     ep: nextEp(state.ep, m, board),
-    winner: kingTaken ? side : null,
-    reason: kingTaken ? 'king captured' : null,
+    winner,
+    reason,
     last: m,
+    variant: state.variant,
+    c960: state.c960,
+    hands,
+    promoted,
+    dropped: rules.drops && m.drop && movesAgain ? m.to : null,
+    race,
   };
 }
 
@@ -361,12 +632,59 @@ export function findMove(state, from, to) {
 }
 
 // Rebuild the states of a game from its moves, given as [from, to] pairs.
-export function replay(moves) {
-  const states = [initialState()];
+export function replay(moves, setup = {}) {
+  const states = [initialState(setup)];
   for (const [from, to] of moves) {
     const m = findMove(states[states.length - 1], from, to);
-    if (!m) throw new Error('illegal move in game record: ' + squareName(from) + squareName(to));
+    if (!m) throw new Error('illegal move in game record: ' + (isDrop(from) ? '@' : squareName(from)) + squareName(to));
     states.push(makeMove(states[states.length - 1], m));
   }
   return states;
+}
+
+// ---------- Fog of war ----------
+
+// The squares `side` can see: its own pieces, every square they could move to
+// or capture on, and a piece blocking a pawn. (Pawns see both squares they
+// capture on whether or not something is there, so an empty square looks the
+// same as one you can't take on.)
+export function visibleSquares(board, side) {
+  const seen = new Array(64).fill(false);
+  for (let from = 0; from < 64; from++) {
+    const p = board[from];
+    if (!p || p[0] !== side) continue;
+    seen[from] = true;
+    const r = from >> 3, c = from & 7;
+    const look = (rr, cc) => { if (onBoard(rr, cc)) seen[rr * 8 + cc] = true; };
+    switch (p[1]) {
+      case 'p': {
+        const dir = side === 'w' ? -1 : 1;
+        look(r + dir, c - 1);
+        look(r + dir, c + 1);
+        if (!onBoard(r + dir, c)) break;
+        look(r + dir, c);
+        const two = (r + 2 * dir) * 8 + c;
+        if (!board[(r + dir) * 8 + c] && r === (side === 'w' ? 6 : 1)) seen[two] = true;
+        break;
+      }
+      case 'n': for (const [dr, dc] of KNIGHT_STEPS) look(r + dr, c + dc); break;
+      case 'k': for (const [dr, dc] of KING_STEPS) look(r + dr, c + dc); break;
+      default: {
+        const dirs = p[1] === 'b' ? BISHOP_DIRS : p[1] === 'r' ? ROOK_DIRS : QUEEN_DIRS;
+        for (const [dr, dc] of dirs) {
+          for (let nr = r + dr, nc = c + dc; onBoard(nr, nc); nr += dr, nc += dc) {
+            seen[nr * 8 + nc] = true;
+            if (board[nr * 8 + nc]) break;
+          }
+        }
+      }
+    }
+  }
+  return seen;
+}
+
+// The board as `side` sees it: hidden squares are empty.
+export function fogBoard(board, side) {
+  const seen = visibleSquares(board, side);
+  return board.map((p, i) => (seen[i] ? p : null));
 }

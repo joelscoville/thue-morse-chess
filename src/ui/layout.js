@@ -27,10 +27,13 @@ export function icon(name) {
   return svg;
 }
 
-export function topBar({ title, onBack, actions = [] }) {
+// `subtitle`, if given, is a smaller second line under the title.
+export function topBar({ title, subtitle = null, onBack, actions = [] }) {
   return h('header.topbar', {},
     onBack ? h('button.icon-btn', { type: 'button', onclick: onBack, 'aria-label': 'Back' }, icon('back')) : h('span.icon-spacer'),
-    h('h1.screen-title', {}, title),
+    subtitle
+      ? h('h1.screen-title.two-line', {}, h('span.title-main', {}, title), h('span.title-sub', {}, subtitle))
+      : h('h1.screen-title', {}, title),
     h('div.topbar-actions', {}, actions));
 }
 

@@ -1,17 +1,19 @@
 // Engine work that runs off the main thread: the bot's move and game review.
 // Each job gets its own worker, so cancelling a job just ends its worker.
 
-import { replay } from './engine.js';
-import { chooseMove, analyse } from './search.js';
+import { replay, rulesOf } from './engine.js';
+import { chooseMove, chooseFogMove, analyse } from './search.js';
 
 const REVIEW_TIME_MS = 300; // per position
 
 // The work itself, one reply at a time. A worker runs it straight through; the
 // main-thread fallback runs one step per task so it can be cancelled between steps.
 export function* replies(job) {
-  const states = replay(job.moves);
+  const states = replay(job.moves, job.setup);
   if (job.type === 'move') {
-    const m = chooseMove(states[states.length - 1], job.level);
+    const now = states[states.length - 1];
+    // In fog of war the bot sees only what its pieces see.
+    const m = rulesOf(now).fog ? chooseFogMove(states, job.level) : chooseMove(now, job.level);
     yield { move: m ? [m.from, m.to] : null };
   } else if (job.type === 'review') {
     for (let i = job.from; i < states.length; i++) {

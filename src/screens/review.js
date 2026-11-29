@@ -5,12 +5,12 @@
 
 import { h } from '../ui/dom.js';
 import { topBar, toolButton, icon } from '../ui/layout.js';
-import { Board, sideMark, pieceMark } from '../ui/board.js';
-import { back } from '../router.js';
+import { Board, sideMark, pieceMark, PIECE_SRC } from '../ui/board.js';
+import { back, go } from '../router.js';
 import { getGame, saveGame, getPrefs, setPrefs } from '../store.js';
-import { replay, makeMove, sideAt, runPosition, isInCheck, kingSquare } from '../engine.js';
+import { replay, makeMove, sideAt, runPosition, isInCheck, kingSquare, rulesOf, HILL, HAND_TYPES } from '../engine.js';
 import { turnStrip } from '../ui/strip.js';
-import { san, resultText, SIDE_NAMES, withoutPieceLetter } from '../notation.js';
+import { san, resultText, SIDE_NAMES, PIECE_NAMES, withoutPieceLetter, gameSetup } from '../notation.js';
 import { gradeMoves, accuracy, winChance, formatScore, KINDS } from '../classify.js';
 import { start as startJob } from '../jobs.js';
 import { describeGame } from './home.js';
@@ -23,8 +23,18 @@ export default function review(id) {
     back('games');
     return null;
   }
+  // Only finished games: an unfinished one opens to play on (reviewing it
+  // would show what fog of war hides, and analyse a game still going).
+  if (!game.result) {
+    go('play/' + game.id, { replace: true });
+    return null;
+  }
 
-  const states = replay(game.moves);
+  const setup = gameSetup(game);
+  const states = replay(game.moves, setup);
+  const rules = rulesOf(states[0]);
+  // Squares to reach: the hill, or the 8th rank in racing kings.
+  const goals = rules.hill ? new Set(HILL) : rules.race ? new Set([0, 1, 2, 3, 4, 5, 6, 7]) : null;
   const sans = states.slice(1).map((s, i) => san(states[i], s.last, s));
   const evals = game.evals ? game.evals.slice() : [];
   let grades = gradeMoves(states, evals);
@@ -44,6 +54,7 @@ export default function review(id) {
   const info = h('div.move-info');
   const list = h('ol.move-list');
   const nextTurns = h('div.next-turns');
+  const hands = h('div.hands', { hidden: !rules.drops });
   // Stepping by hand stops autoplay, so the position you pick stays put.
   const step = (to) => () => { stopAutoplay(); show(to()); };
   const firstButton = toolButton('first', 'start', step(() => 0));
@@ -80,12 +91,12 @@ export default function review(id) {
 
   // On phones the side panel's parts stack around the board; on wide screens
   // it sits beside it (style.css).
-  const el = h('section.screen.review', {},
+  const el = h('section.screen.review', { class: rules.drops ? 'drops' : '' },
     topBar({ title: 'review', onBack: () => back(''), actions: viewTools }),
     h('div.table.review-table', {}, h('div.board-row', {}, evalBar, board.el)),
     h('div.side', {},
       summary,
-      h('div.position-info', {}, info, nextTurns),
+      h('div.position-info', {}, info, nextTurns, hands),
       h('div.move-scroll', {}, list),
       h('footer.screen-foot', {}, controls)));
 
@@ -93,7 +104,7 @@ export default function review(id) {
 
   function analyse() {
     if (evals.length >= states.length) return;
-    job = startJob({ type: 'review', moves: game.moves, from: evals.length }, (msg) => {
+    job = startJob({ type: 'review', moves: game.moves, setup, from: evals.length }, (msg) => {
       if (msg.done) {
         job = null;
       } else {
@@ -115,7 +126,10 @@ export default function review(id) {
   }
 
   function toggleAutoplay() {
-    if (autoplay) return stopAutoplay();
+    if (autoplay) {
+      stopAutoplay();
+      return draw(); // the button turns back into "play"
+    }
     if (index === states.length - 1) index = 0;
     autoplay = setInterval(() => show(index + 1), AUTOPLAY_MS);
     draw();
@@ -143,8 +157,10 @@ export default function review(id) {
       last: s.last,
       checks,
       badge: grade ? { sq: s.last.to, kind: grade.kind, symbol: KINDS[grade.kind].symbol } : null,
-      arrows: showBest ? [{ from: prevEval.best[0], to: prevEval.best[1], kind: 'best' }] : [],
+      // A best move that is a drop has no square to start an arrow from.
+      arrows: showBest && prevEval.best[0] < 64 ? [{ from: prevEval.best[0], to: prevEval.best[1], kind: 'best' }] : [],
       animate: true,
+      goals,
     });
 
     drawEval(s);
@@ -152,6 +168,7 @@ export default function review(id) {
     drawInfo(s, grade, showBest ? prevEval.best : null);
     drawList();
     drawNext(s);
+    drawHands(s);
 
     const atStart = index === 0, atEnd = index === states.length - 1;
     firstButton.disabled = backButton.disabled = atStart;
@@ -176,7 +193,7 @@ export default function review(id) {
 
   function drawSummary() {
     const done = evals.length >= states.length;
-    const head = h('p.summary-line', {}, describeGame(game) + ' · ' + resultText(game.result));
+    const head = h('p.summary-line', {}, describeGame(game, { number: true }) + ' · ' + resultText(game.result));
     if (!done) {
       const pct = Math.round((evals.length / states.length) * 100);
       summary.replaceChildren(head,
@@ -236,6 +253,24 @@ export default function review(id) {
     const run = runPosition(s.ply);
     const who = SIDE_NAMES[sideAt(s.ply)] + ' to move' + (run === 1 ? ', twice' : run === 2 ? ' (2nd move)' : '');
     nextTurns.replaceChildren(turnStrip(s.ply, 5), h('span.info-sub', {}, who)); // the first run is labelled "now"
+  }
+
+  // Crazyhouse: what each side holds in this position.
+  function drawHands(s) {
+    if (!rules.drops) return;
+    // One of each kind with a count, so a big hand still fits on the line.
+    const row = (side) => {
+      const kinds = HAND_TYPES.filter((t) => s.hands[side][t] > 0);
+      const label = kinds.map((t) => s.hands[side][t] + ' ' + PIECE_NAMES[t] + (s.hands[side][t] > 1 ? 's' : '')).join(', ');
+      return h('span.hand', { 'aria-label': playerName(side) + ' in hand: ' + (label || 'nothing') },
+        sideMark(side, 'small'),
+        kinds.length
+          ? kinds.map((t) => h('span.cap', {}, h('img', { src: PIECE_SRC[side + t], alt: '' }), s.hands[side][t] > 1 ? h('span.cap-count', {}, '×' + s.hands[side][t]) : null))
+          : h('span.info-sub', {}, '–'));
+    };
+    // "in hand", then a line for each side.
+    hands.replaceChildren(h('span.info-sub', {}, 'in hand'), row('w'), row('b'));
+    hands.lastChild.classList.add('second');
   }
 
   // Moves in rows of two. Each aligned pair of turns holds one white and one

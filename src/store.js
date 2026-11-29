@@ -4,6 +4,8 @@
 //
 // Only the newest MAX_GAMES games are kept. A game record:
 //   { id, started, opponent: 'friend' | 'bot', botSide, level, view (friend games),
+//     variant: a key of VARIANTS in engine.js (missing in older games: standard),
+//     start: a Chess960 position number, or null for the usual back rank,
 //     clock: { base, inc } | null and times: { w, b } (ms left; clocked games),
 //     moves: [[from, to], ...], result: null | { winner, reason },
 //     evals: [{ score, best }] | undefined (cached by review) }
@@ -54,6 +56,8 @@ export function newGame(setup) {
     botSide: setup.opponent === 'bot' ? setup.botSide : null,
     level: setup.opponent === 'bot' ? setup.level : null,
     view: setup.opponent === 'friend' ? setup.view : null,
+    variant: setup.variant || 'standard',
+    start: setup.start ?? null,
     // { base, inc } in ms, and each side's time left (see clock.js).
     clock: setup.clock || null,
     times: setup.clock ? { w: setup.clock.base, b: setup.clock.base } : null,
@@ -71,7 +75,7 @@ export function unfinishedGame() {
 const DEFAULT_PREFS = {
   coords: true,
   introSeen: false,
-  setup: { opponent: 'bot', you: 'w', level: 'normal', view: 'turn', clock: 'none' },
+  setup: { opponent: 'bot', you: 'w', level: 'normal', view: 'turn', clock: 'none', variant: 'standard', start: 'usual' },
 };
 
 // Kept in memory as well, so a change holds for this visit even if storage fails.

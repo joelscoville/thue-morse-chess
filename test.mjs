@@ -180,7 +180,7 @@ test('castling kingside needs empty squares and rights', () => {
   assert.strictEqual(after.board[sq('g1')], 'wk');
   assert.strictEqual(after.board[sq('f1')], 'wr');
   assert.strictEqual(after.board[sq('h1')], null);
-  assert.strictEqual(after.castle.w.k, false);
+  assert.strictEqual(after.castle.w.k, null, 'the right is gone');
 });
 
 test('cannot castle out of check', () => {
@@ -330,6 +330,351 @@ test('how a game ended reads right from your side and in general', () => {
   assert.strictEqual(resultText(taken), 'black won · took the king');
   assert.strictEqual(howItEnded({ winner: 'b', reason: 'resignation' }, 'w'), 'you resigned');
   assert.strictEqual(howItEnded({ winner: 'w', reason: 'time' }, 'w'), 'on time');
+});
+
+// ---------- Variants ----------
+
+const at = (state, from, to) => findMove(state, from, to);
+const playAll = (state, moves) => moves.reduce((st, [f, t]) => {
+  const m = typeof f === 'number' ? TM.findMove(st, f, sq(t)) : at(st, f, t);
+  assert.ok(m, 'move ' + f + '-' + t + ' at ply ' + st.ply);
+  return TM.makeMove(st, m);
+}, state);
+
+test('normal chess castling still matches a known move count (kiwipete, 48)', () => {
+  // r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq -
+  const rows = ['r...k..r', 'p.ppqpb.', 'bn..pnp.', '...PN...', '.p..P...', '..N..Q.p', 'PPPBBPPP', 'R...K..R'];
+  const board = rows.join('').split('').map((ch) => ch === '.' ? null : (ch === ch.toUpperCase() ? 'w' : 'b') + ch.toLowerCase());
+  const s = TM.fromBoard(board, 0, { w: { k: true, q: true }, b: { k: true, q: true } });
+  assert.strictEqual(TM.legalMoves(s).length, 48);
+  assert.strictEqual(TM.legalMoves(s).filter((m) => m.castle).length, 2);
+});
+
+test('after a double move brought the kings close, the second must part them', () => {
+  // Ply 5 and 6 are White's. White's king steps next to the gap on its first
+  // move; on the second, a far-away rook move would leave them too close.
+  const s = TM.fromBoard(boardOf({ e3: 'wk', e6: 'bk', a1: 'wr' }), 5);
+  const near = TM.makeMove(s, findMove(s, 'e3', 'e4'));
+  assert.strictEqual(TM.sideAt(near.ply), 'w', 'white moves again');
+  assert.ok(!findMove(near, 'a1', 'a2'), 'a rook move leaves the kings too close');
+  assert.strictEqual(TM.illegalReason(near, sq('a1'), sq('a2')), 'kings');
+  assert.ok(findMove(near, 'e4', 'e3'), 'stepping back is fine');
+});
+
+test('chess960: all 960 back ranks are different and follow the rules', () => {
+  const seen = new Set();
+  for (let n = 0; n < 960; n++) {
+    const r = TM.rank960(n);
+    const b = [r.indexOf('b'), r.lastIndexOf('b')];
+    assert.notStrictEqual(b[0] % 2, b[1] % 2, 'bishops on both colours, #' + n);
+    assert.ok(r.indexOf('r') < r.indexOf('k') && r.indexOf('k') < r.lastIndexOf('r'), 'king between the rooks, #' + n);
+    assert.strictEqual(r.filter((p) => p === 'n').length, 2);
+    seen.add(r.join(''));
+    const s = TM.initialState({ variant: 'standard', start: n });
+    assert.ok(TM.legalMoves(s).length >= 18, 'pawns and knights can move, #' + n);
+  }
+  assert.strictEqual(seen.size, 960);
+  assert.strictEqual(TM.rank960(518).join(''), 'rnbqkbnr');
+});
+
+test('chess960 castling: the king moves onto its rook, they land on g/f or c/d', () => {
+  // King on f1, rook on g1: castling kingside swaps them (king g1, rook f1).
+  const s = TM.fromBoard(boardOf({ f1: 'wk', g1: 'wr', b1: 'wr', a8: 'bk' }), 0, { w: { k: sq('g1'), q: sq('b1') } }, null, { c960: true });
+  const k = at(s, 'f1', 'g1');
+  assert.ok(k && k.castle && k.castle.wing === 'k', 'king onto the g1 rook is castling, not a move');
+  const after = TM.makeMove(s, k);
+  assert.strictEqual(after.board[sq('g1')], 'wk');
+  assert.strictEqual(after.board[sq('f1')], 'wr');
+  assert.strictEqual(san(s, k, after), 'O-O');
+  // Queenside with the rook on b1: king to c1, rook to d1; e1 and d1 must be clear.
+  const q = at(s, 'f1', 'b1');
+  assert.ok(q && q.castle.wing === 'q');
+  const afterQ = TM.makeMove(s, q);
+  assert.strictEqual(afterQ.board[sq('c1')], 'wk');
+  assert.strictEqual(afterQ.board[sq('d1')], 'wr');
+  assert.strictEqual(afterQ.board[sq('b1')], null);
+  // A piece on a square the king or rook crosses blocks it.
+  const blocked = TM.fromBoard(boardOf({ f1: 'wk', g1: 'wr', b1: 'wr', d1: 'wn', a8: 'bk' }), 0, { w: { k: sq('g1'), q: sq('b1') } }, null, { c960: true });
+  assert.ok(!at(blocked, 'f1', 'b1'), 'd1 is in the way');
+  // Not through check: a black rook on e8 covers e1, which the king crosses.
+  const through = TM.fromBoard(boardOf({ f1: 'wk', b1: 'wr', e8: 'br', a8: 'bk' }), 0, { w: { q: sq('b1') } }, null, { c960: true });
+  assert.ok(!at(through, 'f1', 'b1'));
+});
+
+test('chess960 games replay from their number', () => {
+  const setup = { variant: 'standard', start: 100 };
+  const s0 = TM.initialState(setup);
+  const moves = [];
+  let s = s0;
+  for (let i = 0; i < 12 && !s.winner; i++) {
+    const m = TM.legalMoves(s)[(i * 7) % TM.legalMoves(s).length];
+    moves.push([m.from, m.to]);
+    s = TM.makeMove(s, m);
+  }
+  const again = TM.replay(moves, setup);
+  assert.deepStrictEqual(again[again.length - 1].board, s.board);
+});
+
+test('crazyhouse: a capture goes to hand and can be dropped back in', () => {
+  const s = TM.fromBoard(boardOf({ e1: 'wk', e8: 'bk', d4: 'wn', e6: 'bb' }), 0, null, null, { variant: 'crazyhouse' });
+  const after = TM.makeMove(s, at(s, 'd4', 'e6'));
+  assert.strictEqual(after.hands.w.b, 1, 'white holds a bishop');
+  // Ply 1 and 2 are Black's. Ply 3 is White's, which can drop the bishop.
+  const later = TM.fromBoard(after.board, 3, null, null, { variant: 'crazyhouse', hands: after.hands });
+  const drop = TM.findMove(later, TM.dropFrom('b'), sq('c4'));
+  assert.ok(drop, 'the bishop can be dropped on c4');
+  const dropped = TM.makeMove(later, drop);
+  assert.strictEqual(dropped.board[sq('c4')], 'wb');
+  assert.strictEqual(dropped.hands.w.b, 0);
+  assert.strictEqual(san(later, drop, dropped), 'B@c4');
+});
+
+test('crazyhouse: no pawn drops on the first or last rank; a promoted piece goes back as a pawn', () => {
+  const s = TM.fromBoard(boardOf({ e1: 'wk', e8: 'bk' }), 0, null, null, { variant: 'crazyhouse', hands: { w: { p: 1 } } });
+  const targets = TM.legalMoves(s).filter((m) => m.drop === 'p').map((m) => m.to >> 3);
+  assert.ok(targets.length > 0 && targets.every((row) => row > 0 && row < 7));
+  // A white pawn promotes on a8; Black takes the new queen and gets a pawn, not a queen.
+  const p = TM.fromBoard(boardOf({ e1: 'wk', h8: 'bk', a7: 'wp', b8: 'bn' }), 0, null, null, { variant: 'crazyhouse' });
+  const promoted = TM.makeMove(p, at(p, 'a7', 'a8'));
+  assert.deepStrictEqual(promoted.promoted, [sq('a8')]);
+  const taken = TM.makeMove(promoted, TM.findMove(promoted, sq('b8'), sq('a6')) ? TM.legalMoves(promoted).find((m) => m.to === sq('a8') && m.captured) || TM.legalMoves(promoted)[0] : TM.legalMoves(promoted)[0]);
+  void taken;
+  const q = TM.fromBoard(boardOf({ e1: 'wk', h8: 'bk', a8: 'wq', b6: 'bn' }), 1, null, null, { variant: 'crazyhouse', promoted: [sq('a8')] });
+  const took = TM.makeMove(q, at(q, 'b6', 'a8'));
+  assert.strictEqual(took.hands.b.p, 1, 'a pawn in hand');
+  assert.strictEqual(took.hands.b.q, 0);
+});
+
+test('crazyhouse: a piece dropped on the first of two moves cannot move on the second', () => {
+  // Ply 1 is the first of Black's two. Drop a knight on f3, giving check:
+  // without this rule the knight could take the king on e1 next.
+  const s = TM.fromBoard(boardOf({ e1: 'wk', e8: 'bk' }), 1, null, null, { variant: 'crazyhouse', hands: { b: { n: 1 } } });
+  const after = TM.makeMove(s, TM.findMove(s, TM.dropFrom('n'), sq('f3')));
+  assert.strictEqual(TM.sideAt(after.ply), 'b', 'black moves again');
+  assert.ok(!TM.legalMoves(after).some((m) => m.from === sq('f3')), 'the knight stays put');
+  assert.strictEqual(TM.illegalReason(after, sq('f3'), sq('e1')), 'dropped');
+  // After the second move it is free again (ply 3 is White's, ply 4 Black's).
+  const next = TM.makeMove(after, at(after, 'e8', 'd8'));
+  assert.strictEqual(next.dropped, null);
+});
+
+test('crazyhouse: out of check, a drop can block it; others are not allowed', () => {
+  // White in check from a rook on e8, at the end of White's run (ply 0).
+  const s = TM.fromBoard(boardOf({ e1: 'wk', e8: 'br', a8: 'bk' }), 0, null, null, { variant: 'crazyhouse', hands: { w: { n: 1 } } });
+  const drops = TM.legalMoves(s).filter((m) => m.drop).map((m) => TM.squareName(m.to)).sort();
+  assert.deepStrictEqual(drops, ['e2', 'e3', 'e4', 'e5', 'e6', 'e7']);
+});
+
+test('crazyhouse games replay, drops included', () => {
+  const setup = { variant: 'crazyhouse' };
+  let s = TM.initialState(setup);
+  const moves = [];
+  for (let i = 0; i < 40 && !s.winner; i++) {
+    const legal = TM.legalMoves(s);
+    const m = legal.find((x) => x.drop) || legal.find((x) => x.captured) || legal[(i * 13) % legal.length];
+    moves.push([m.from, m.to]);
+    s = TM.makeMove(s, m);
+  }
+  assert.ok(moves.some(([f]) => TM.isDrop(f)), 'some drops were played');
+  const again = TM.replay(moves, setup);
+  assert.deepStrictEqual(again[again.length - 1].board, s.board);
+  assert.deepStrictEqual(again[again.length - 1].hands, s.hands);
+});
+
+test('king of the hill: win by ending your turn on a centre square', () => {
+  const s = TM.fromBoard(boardOf({ e3: 'wk', a8: 'bk' }), 0, null, null, { variant: 'koth' });
+  const won = TM.makeMove(s, at(s, 'e3', 'e4'));
+  assert.strictEqual(won.winner, 'w');
+  assert.strictEqual(won.reason, 'hill');
+  // Ply 5 is the first of White's two: on the hill after one move is not yet a win...
+  const d = TM.fromBoard(boardOf({ e3: 'wk', a8: 'bk', h2: 'wp' }), 5, null, null, { variant: 'koth' });
+  const half = TM.makeMove(d, at(d, 'e3', 'e4'));
+  assert.strictEqual(half.winner, null);
+  // ...it is when the turn ends there.
+  assert.strictEqual(TM.makeMove(half, at(half, 'h2', 'h3')).reason, 'hill');
+  // ...and not if the king steps off again.
+  assert.strictEqual(TM.makeMove(half, at(half, 'e4', 'f3')).winner, null);
+  // The hill square must be safe at the end of the turn.
+  const guarded = TM.fromBoard(boardOf({ e3: 'wk', a8: 'bk', a4: 'br' }), 0, null, null, { variant: 'koth' });
+  assert.ok(!at(guarded, 'e3', 'e4'));
+});
+
+test('fog of war: no check rules, and taking the king wins', () => {
+  // White may move into check, and castle through it.
+  const s = TM.fromBoard(boardOf({ e1: 'wk', h1: 'wr', f8: 'br', a8: 'bk' }), 0, { w: { k: true } }, null, { variant: 'fog' });
+  assert.ok(at(s, 'e1', 'f2'), 'into check is allowed');
+  assert.ok(at(s, 'e1', 'g1')?.castle, 'castling through f1 (attacked) is allowed');
+  // Kings may come close.
+  const near = TM.fromBoard(boardOf({ e1: 'wk', e4: 'bk' }), 0, null, null, { variant: 'fog' });
+  assert.ok(at(near, 'e1', 'e2'));
+  // Stuck in "checkmate" is not over: the king just gets taken.
+  const mate = TM.fromBoard(boardOf({ h1: 'wk', g2: 'wp', h2: 'wp', a1: 'br', a8: 'bk' }), 3, null, null, { variant: 'fog' });
+  assert.strictEqual(mate.winner, null);
+});
+
+test('fog of war: you see your pieces and the squares they can reach', () => {
+  const s = TM.initialState({ variant: 'fog' });
+  const seen = TM.visibleSquares(s.board, 'w');
+  const names = (row) => [0, 1, 2, 3, 4, 5, 6, 7].filter((c) => seen[row * 8 + c]).length;
+  assert.strictEqual(names(7) + names(6), 16, 'own pieces');
+  assert.strictEqual(names(5), 8, 'the 3rd rank');
+  assert.strictEqual(names(4), 8, 'the 4th rank (two-square pushes)');
+  assert.strictEqual(names(3) + names(2) + names(1) + names(0), 0, 'nothing further');
+  assert.strictEqual(TM.fogBoard(s.board, 'w').filter((p) => p?.[0] === 'b').length, 0);
+});
+
+test('fog of war bot: believes only what it has seen, and plays a legal move', () => {
+  const setup = { variant: 'fog' };
+  const states = TM.replay([[sq('e2'), sq('e4')], [sq('b8'), sq('c6')], [sq('c6'), sq('a5')]], setup);
+  // No white piece reaches a5 (or b8), so White still believes the knight is on b8.
+  const belief = Search.believe(states, 'w');
+  assert.strictEqual(belief.board[sq('a5')], null, 'not seen');
+  assert.strictEqual(belief.board[sq('b8')], 'bn', 'remembered where it was');
+  assert.strictEqual(belief.board.filter((p) => p?.[0] === 'b').length, 16, 'still 16 black pieces believed');
+  const m = Search.chooseFogMove(states, 'normal');
+  assert.ok(TM.findMove(states[states.length - 1], m.from, m.to));
+});
+
+test('horde: 36 white pawns, no white king, pawns may double-step from the first rank', () => {
+  const s = TM.initialState({ variant: 'horde' });
+  assert.strictEqual(s.board.filter((p) => p === 'wp').length, 36);
+  assert.strictEqual(TM.kingSquare(s.board, 'w'), -1);
+  const t = TM.fromBoard(boardOf({ a1: 'wp', e8: 'bk' }), 0, null, null, { variant: 'horde' });
+  assert.ok(at(t, 'a1', 'a3')?.double, 'a1 to a3');
+  assert.ok(TM.legalMoves(s).length > 0);
+});
+
+test('horde: Black wins by taking the last white piece', () => {
+  const s = TM.fromBoard(boardOf({ a3: 'wp', b4: 'bn', e8: 'bk' }), 1, null, null, { variant: 'horde' });
+  const won = TM.makeMove(s, at(s, 'b4', 'a2')) ;
+  assert.strictEqual(won.winner, null, 'a2 is not a capture');
+  const take = TM.fromBoard(boardOf({ a3: 'wp', b5: 'bn', e8: 'bk' }), 1, null, null, { variant: 'horde' });
+  const end = TM.makeMove(take, at(take, 'b5', 'a3'));
+  assert.strictEqual(end.winner, 'b');
+  assert.strictEqual(end.reason, 'horde');
+});
+
+test('racing kings: the starting position, and no move may give check', () => {
+  const s = TM.initialState({ variant: 'racing' });
+  assert.strictEqual(s.board[sq('h2')], 'wk');
+  assert.strictEqual(s.board[sq('a2')], 'bk');
+  assert.strictEqual(s.board.filter(Boolean).length, 16);
+  for (const m of TM.legalMoves(s)) {
+    const after = TM.makeMove(s, m);
+    assert.ok(!TM.isInCheck(after.board, 'w') && !TM.isInCheck(after.board, 'b'), 'no check after ' + TM.squareName(m.from) + TM.squareName(m.to));
+  }
+  // Even on the first of two moves (ply 1 is Black's first of two).
+  const d = TM.fromBoard(boardOf({ a1: 'bk', h1: 'wk', b3: 'br' }), 1, null, null, { variant: 'racing' });
+  assert.ok(!at(d, 'b3', 'h3'), 'rook to h3 would check');
+  assert.strictEqual(TM.illegalReason(d, sq('b3'), sq('h3')), 'gives-check');
+});
+
+test('racing kings: reaching the 8th rank on the second move of a pair wins', () => {
+  // Ply 3 is the second of the pair (2, 3).
+  const s = TM.fromBoard(boardOf({ h7: 'wk', a1: 'bk' }), 3, null, null, { variant: 'racing' });
+  const won = TM.makeMove(s, at(s, 'h7', 'h8'));
+  assert.strictEqual(won.winner, 'w');
+  assert.strictEqual(won.reason, 'race');
+});
+
+test('racing kings: on the first move of a pair, the other side may reply and draw', () => {
+  // Ply 6 is White's, the first of the pair (6, 7); ply 7 is Black's.
+  const s = TM.fromBoard(boardOf({ h7: 'wk', a7: 'bk' }), 6, null, null, { variant: 'racing' });
+  const there = TM.makeMove(s, at(s, 'h7', 'h8'));
+  assert.strictEqual(there.winner, null);
+  assert.strictEqual(there.race, 'w');
+  assert.strictEqual(TM.makeMove(there, at(there, 'a7', 'a8')).winner, 'draw');
+  assert.strictEqual(TM.makeMove(there, at(there, 'a7', 'b7')).winner, 'w');
+});
+
+test('the bot plays every variant, within its time', () => {
+  for (const variant of Object.keys(TM.VARIANTS)) {
+    for (const level of ['easy', 'expert']) {
+      const states = [TM.initialState({ variant, start: variant === 'fog' ? 300 : null })];
+      for (let i = 0; i < 4 && !states[states.length - 1].winner; i++) {
+        const s = states[states.length - 1];
+        const t0 = Date.now();
+        const m = variant === 'fog' ? Search.chooseFogMove(states, level) : Search.chooseMove(s, level);
+        const ms = Date.now() - t0;
+        assert.ok(m && TM.findMove(s, m.from, m.to), variant + ' ' + level + ' legal');
+        assert.ok(ms < 6000, variant + ' ' + level + ' took ' + ms + ' ms');
+        states.push(TM.makeMove(s, m));
+      }
+    }
+  }
+});
+
+test('variant endings read right', () => {
+  assert.strictEqual(howItEnded({ winner: 'w', reason: 'hill' }, 'w'), 'your king reached the centre');
+  assert.strictEqual(howItEnded({ winner: 'b', reason: 'hill' }, 'w'), 'the bot’s king reached the centre');
+  assert.strictEqual(resultText({ winner: 'draw', reason: 'race draw' }), 'draw · both kings reached the 8th rank');
+  assert.strictEqual(howItEnded({ winner: 'b', reason: 'horde' }, 'w'), 'all your pieces were taken');
+  assert.strictEqual(resultText({ winner: 'b', reason: 'horde' }), 'black won · took every white piece');
+});
+
+// ---------- Findings from review ----------
+
+test('crazyhouse notation: a piece in hand is not a rival for naming a move', () => {
+  const s = TM.fromBoard(boardOf({ a1: 'wk', b1: 'wn', h8: 'bk' }), 0, null, null, { variant: 'crazyhouse', hands: { w: { n: 1 } } });
+  const m = at(s, 'b1', 'c3');
+  assert.strictEqual(san(s, m, TM.makeMove(s, m)), 'Nc3');
+});
+
+test('chess960 that drew the usual setup (#518) still castles king onto rook', () => {
+  const s = TM.initialState({ variant: 'standard', start: 518 });
+  assert.strictEqual(s.c960, true);
+  const t = TM.fromBoard(boardOf({ e1: 'wk', h1: 'wr', a8: 'bk' }), 0, { w: { k: true } }, null, { c960: true });
+  assert.ok(at(t, 'e1', 'h1')?.castle, 'e1 onto h1 castles');
+});
+
+test('fog of war: en passant only takes a pawn you can see', () => {
+  // e4, …a6, …b6, e5, …d5: White's pawn on e5 can't see d5 (it looks ahead).
+  const setup = { variant: 'fog' };
+  const moves = [[52, 36], [8, 16], [9, 17], [36, 28], [11, 27]];
+  const s = TM.replay(moves, setup).at(-1);
+  assert.ok(!TM.visibleSquares(s.board, 'w')[sq('d5')], 'd5 is out of sight');
+  assert.ok(!findMove(s, 'e5', 'd6'), 'no en passant on an unseen pawn');
+  // In standard chess the same capture is there.
+  assert.ok(TM.findMove(TM.replay(moves).at(-1), sq('e5'), sq('d6'))?.ep);
+});
+
+test('fog bot: a king seen on one square is not also remembered on another', () => {
+  const st = TM.replay([[52, 36], [12, 20], [4, 12], [59, 31], [1, 18], [31, 39]], { variant: 'fog' });
+  const b = Search.believe(st, 'w');
+  assert.strictEqual(b.board.filter((p) => p === 'bk').length, 1);
+});
+
+test('fog bot: it can\'t tell an unseen rook moved, so it keeps assuming the right', () => {
+  const a = Search.believe(TM.replay([[48, 40], [15, 23], [7, 15]], { variant: 'fog' }), 'w');
+  const b = Search.believe(TM.replay([[48, 40], [15, 23], [8, 16]], { variant: 'fog' }), 'w');
+  assert.deepStrictEqual(a.board, b.board, 'the same observations');
+  assert.deepStrictEqual(a.castle, b.castle, 'so the same castling rights');
+});
+
+test('bot: a move only bounded by the root window is never picked as if scored', () => {
+  // The review's position: White Kb5 Qc1 Rd6 Nb7, Black Kg4 Re6 Ne5, ply 0. With
+  // this random sequence the windowed search used to pick Qe3 on a bound.
+  const s = TM.fromBoard(boardOf({ b5: 'wk', c1: 'wq', d6: 'wr', b7: 'wn', g4: 'bk', e6: 'br', e5: 'bn' }), 0);
+  let calls = 0;
+  const m = Search.chooseMove(s, 'normal', () => (calls++ === 0 ? 0.95 : 0.25));
+  assert.notStrictEqual(TM.squareName(m.from) + TM.squareName(m.to), 'c1e3');
+});
+
+test('search key: crazyhouse hands 11+1 and 1+11 pawns are different positions', () => {
+  const board = TM.initialState().board.slice();
+  for (const f of 'cdefgh') { board[sq(f + '2')] = null; board[sq(f + '7')] = null; }
+  const a = TM.fromBoard(board, 96, null, null, { variant: 'crazyhouse', hands: { w: { p: 11 }, b: { p: 1 } } });
+  const b = TM.fromBoard(board, 96, null, null, { variant: 'crazyhouse', hands: { w: { p: 1 }, b: { p: 11 } } });
+  assert.notStrictEqual(Search.keyOf(a), Search.keyOf(b));
+});
+
+test('fog bot: seeing the enemy king off its home square ends its castling rights', () => {
+  // Black Ke8 steps to e7 (seen by White's rook on a7), then back to e8 (unseen).
+  const s0 = TM.fromBoard(boardOf({ a1: 'wk', a7: 'wr', e8: 'bk', h8: 'br' }), 1, { b: { k: true } }, null, { variant: 'fog' });
+  const s1 = TM.makeMove(s0, at(s0, 'e8', 'e7'));
+  const s2 = TM.makeMove(s1, at(s1, 'e7', 'e8'));
+  const s3 = TM.makeMove(s2, at(s2, 'a7', 'a8'));
+  assert.strictEqual(Search.believe([s0, s1, s2, s3], 'w').castle.b.k, null);
 });
 
 console.log('\n' + passed + ' tests passed');

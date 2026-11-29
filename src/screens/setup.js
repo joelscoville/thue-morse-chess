@@ -6,6 +6,7 @@ import { topBar } from '../ui/layout.js';
 import { go, back } from '../router.js';
 import { getPrefs, setPrefs, newGame, unfinishedGame } from '../store.js';
 import { CLOCK_ROWS, clockFor } from '../clock.js';
+import { VARIANTS } from '../engine.js';
 
 // Ways to show the board when two people share one device.
 export const VIEWS = [
@@ -23,8 +24,32 @@ const LEVELS = [
   ['expert', 'expert', 'the strongest: searches several turns ahead.'],
 ];
 
+// Variants, played on top of the Thue–Morse turn order, as rows of a grid.
+// Each note says what changes (and how it meets double moves).
+const VARIANT_ROWS = [
+  [['standard', 'standard'], ['crazyhouse', 'crazyhouse']],
+  [['koth', 'king of the hill'], ['fog', 'fog of war']],
+  [['horde', 'horde'], ['racing', 'racing kings']],
+];
+const VARIANT_NOTES = {
+  standard: 'the rules from how to play.',
+  crazyhouse: 'pieces you capture join your side: drop one on an empty square instead of moving. a piece dropped on the first of two moves can’t move on the second.',
+  koth: 'also win by ending your turn with your king on one of the four centre squares.',
+  fog: 'you only see the squares your pieces can reach. there is no check: any move is allowed, and taking the king wins.',
+  horde: 'white has 36 pawns and no king, and wins by taking the king; black wins by taking every white piece. pawns on the first rank can move two squares.',
+  racing: 'no pawns and no checks: race your king to the 8th rank. get there on the first move of a pair, and the other side has one move to get there too and draw.',
+};
+const STARTS = [['usual', 'usual'], ['960', 'chess960']];
+
 export default function setup() {
   const saved = getPrefs().setup;
+
+  const variant = choice('variant', VARIANT_ROWS, saved.variant, refresh);
+  const variantNote = h('p.note');
+  const startPos = choice('starting position', STARTS, saved.start, refresh);
+  const startNote = h('p.note', {}, 'the back rank is shuffled, the same for both sides (one of 960 setups). castle by moving the king onto its rook.');
+  const startGroup = h('div.setup-group', {}, startPos.el, startNote);
+  const variantGroup = h('div.setup-group', {}, variant.el, variantNote, startGroup);
 
   const opponent = choice('opponent', [['bot', 'the bot'], ['friend', 'a friend']], saved.opponent, refresh);
   const you = choice('you play', [['w', 'white'], ['b', 'black'], ['random', 'random']], saved.you);
@@ -33,9 +58,10 @@ export default function setup() {
   const botOptions = h('div.setup-group', {}, you.el, level.el, levelNote);
   const view = choice('board view', VIEWS.map(([v, label]) => [v, label]), saved.view, refresh);
   const viewNote = h('p.note');
+  const viewGroup = h('div.setup-group', {}, view.el, viewNote);
   const clock = choice('clock', CLOCK_ROWS, saved.clock ?? 'none', refresh);
   const clockNote = h('p.note');
-  const friendOptions = h('div.setup-group', {}, view.el, viewNote, clock.el, clockNote);
+  const friendOptions = h('div.setup-group', {}, viewGroup, clock.el, clockNote);
 
   const unfinished = unfinishedGame();
   const keepNote = unfinished
@@ -44,8 +70,14 @@ export default function setup() {
 
   function refresh() {
     const vsBot = opponent.value() === 'bot';
+    const v = variant.value();
+    variantNote.textContent = VARIANT_NOTES[v] + (v === 'fog' && !vsBot ? ' pass the device between turns.' : '');
+    startGroup.hidden = !VARIANTS[v].allows960;
+    startNote.hidden = startPos.value() !== '960';
     botOptions.hidden = !vsBot;
     friendOptions.hidden = vsBot;
+    // Fog of war between two players always turns the board to the mover.
+    viewGroup.hidden = v === 'fog';
     viewNote.textContent = VIEWS.find(([v]) => v === view.value())[2];
     levelNote.textContent = LEVELS.find(([v]) => v === level.value())[2];
     const c = clockFor(clock.value());
@@ -57,14 +89,20 @@ export default function setup() {
   refresh();
 
   function start() {
-    const picked = { opponent: opponent.value(), you: you.value(), level: level.value(), view: view.value(), clock: clock.value() };
+    const picked = {
+      opponent: opponent.value(), you: you.value(), level: level.value(), view: view.value(), clock: clock.value(),
+      variant: variant.value(), start: startPos.value(),
+    };
     setPrefs({ setup: picked });
     const yourSide = picked.you === 'random' ? (Math.random() < 0.5 ? 'w' : 'b') : picked.you;
+    const c960 = VARIANTS[picked.variant].allows960 && picked.start === '960';
     const game = newGame({
+      variant: picked.variant,
+      start: c960 ? Math.floor(Math.random() * 960) : null,
       opponent: picked.opponent,
       botSide: yourSide === 'w' ? 'b' : 'w',
       level: picked.level,
-      view: picked.view,
+      view: picked.variant === 'fog' ? 'turn' : picked.view,
       clock: picked.opponent === 'friend' ? clockFor(picked.clock) : null,
     });
     // Replace this screen in history: going back from the game should not
@@ -74,7 +112,7 @@ export default function setup() {
 
   const el = h('section.screen.setup', {},
     topBar({ title: 'new game', onBack: () => back('') }),
-    h('div.screen-body.scroll', {}, opponent.el, botOptions, friendOptions),
+    h('div.screen-body.scroll', {}, variantGroup, opponent.el, botOptions, friendOptions),
     h('footer.screen-foot', {},
       keepNote,
       h('button.btn.primary.wide', { type: 'button', onclick: start }, 'start')));

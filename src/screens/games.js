@@ -6,7 +6,7 @@ import { go, back } from '../router.js';
 import { listGames } from '../store.js';
 import { resultText, howItEnded } from '../notation.js';
 import { other } from '../engine.js';
-import { describeGame } from './home.js';
+import { gameTitle } from './home.js';
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
@@ -28,8 +28,11 @@ export default function games() {
       onclick: () => go((game.result ? 'review/' : 'play/') + game.id),
     },
     h('span.game-mark', {}, mark),
-    h('span.game-main', {}, h('span.game-title', {}, describeGame(game)), h('span.game-meta', {}, text)),
-    h('span.game-side', {}, h('span', {}, game.moves.length + ' moves'), h('span', {}, dateFormat.format(game.started)))));
+    // The variant on the first line (when it isn't standard chess), then who played.
+    h('span.game-main', {}, h('span.game-title', {}, gameTitle(game).title),
+      gameTitle(game).subtitle ? h('span.game-meta', {}, gameTitle(game).subtitle) : null,
+      h('span.game-meta', {}, text)),
+    h('span.game-side', {}, h('span', {}, game.moves.length + (game.moves.length === 1 ? ' move' : ' moves')), h('span', {}, dateFormat.format(game.started)))));
   });
 
   const el = h('section.screen.games', {},

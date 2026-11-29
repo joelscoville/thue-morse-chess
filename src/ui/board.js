@@ -9,6 +9,8 @@
 //   onTap(sq)            a square was tapped or clicked (or Enter on a square)
 //   onDrop(from, to)     a piece was dragged from one square to another
 //   canDrag(sq)          may the piece on sq be picked up?
+// A piece can also be dragged in from outside the board (a crazyhouse
+// pocket): see dragIn.
 
 import { h } from './dom.js';
 
@@ -41,6 +43,7 @@ export class Board {
     // The user's own arrows and circles (right mouse button), by square.
     this.drawn = { arrows: [], circles: [] };
     this.cancelDrag = () => {}; // set up with the pointer handlers
+    this.cancelDragIn = () => {}; // set while a piece is dragged in (dragIn)
     this.drawing = false; // see setDrawing
     this.drawFrom = null;
     this.cells = [];
@@ -93,7 +96,8 @@ export class Board {
   //         `last`, when both were one side's double move), selected, targets: Map(sq -> 'move'|'capture'),
   //         checks: Set(sq), marks: Map(sq -> class), badge: {sq, kind, symbol},
   //         arrows: [{from, to, kind}], order: Map(sq -> '1' | '2') numbering a double move,
-  //         mirror: 'w' | 'b' (draw that side's pieces upside down), animate: boolean }
+  //         mirror: 'w' | 'b' (draw that side's pieces upside down), animate: boolean,
+  //         hidden: Set(sq) squares in fog (drawn blank), goals: Set(sq) squares to reach }
   update(view) {
     const before = this.view;
     this.view = view;
@@ -109,7 +113,8 @@ export class Board {
     for (let i = 0; i < n; i++) {
       const sq = this.sqAt(i);
       const cell = this.cells[i];
-      const piece = view.pieces[sq] || null;
+      const fogged = !!view.hidden?.has(sq);
+      const piece = fogged ? null : view.pieces[sq] || null;
       if (piece) {
         if (cell.img.dataset.piece !== piece) {
           cell.img.src = PIECE_SRC[piece];
@@ -119,12 +124,13 @@ export class Board {
       } else {
         cell.img.hidden = true;
         delete cell.img.dataset.piece;
+        cell.img.removeAttribute('src'); // a square in fog keeps no trace of what was there
       }
       const row = Math.floor(i / this.files), col = i % this.files;
       const name = this.name(sq);
       cell.file.textContent = view.coords && row === this.ranks - 1 ? name[0] : '';
       cell.rank.textContent = view.coords && col === 0 ? name.slice(1) : '';
-      cell.el.setAttribute('aria-label', name + (piece ? ', ' + (piece[0] === 'w' ? 'white ' : 'black ') + NAMES[piece[1]] : ''));
+      cell.el.setAttribute('aria-label', name + (fogged ? ', out of sight' : piece ? ', ' + (piece[0] === 'w' ? 'white ' : 'black ') + NAMES[piece[1]] : ''));
 
       const target = view.targets?.get(sq);
       const cls = cell.el.classList;
@@ -135,6 +141,8 @@ export class Board {
       cls.toggle('target', target === 'move');
       cls.toggle('capture', target === 'capture');
       cls.toggle('check', !!view.checks?.has(sq));
+      cls.toggle('fog', fogged);
+      cls.toggle('goal', !!view.goals?.has(sq));
       cell.el.dataset.mark = view.marks?.get(sq) || '';
 
       const order = view.order?.get(sq);
@@ -154,8 +162,12 @@ export class Board {
     if (view.animate && moved && before.flipped === view.flipped) this.slide(view.last.from, view.last.to);
   }
 
-  // Draw the piece that just arrived at `to` starting from `from`, then let it glide.
+  // Draw the piece that just arrived at `to` starting from `from`, then let it
+  // glide. (Not for a drop, which comes from off the board, or a square not
+  // on the board view.)
   slide(from, to) {
+    const n = this.cells.length;
+    if (!(from >= 0 && from < n && to >= 0 && to < n)) return;
     const img = this.cells[this.indexOf(to)].img;
     const a = this.cells[this.indexOf(from)].el.getBoundingClientRect();
     const b = this.cells[this.indexOf(to)].el.getBoundingClientRect();
@@ -242,6 +254,24 @@ export class Board {
     this.toggleDrawn(from, sq);
   }
 
+  // A tap is handled on pointerup, and the browser's click follows. If the
+  // tap changed what is under the finger (a move covered the board with the
+  // fog of war curtain, or ended the game and moved things), that click would
+  // land on whatever is there now. Swallow it: the next click, if it comes
+  // from the same press (same spot, soon after), and isn't on the board.
+  swallowNextClick(x, y) {
+    const stop = () => document.removeEventListener('click', swallow, true);
+    const swallow = (e) => {
+      stop(); // only that one click
+      const samePress = e.detail > 0 && Math.abs(e.clientX - x) < 12 && Math.abs(e.clientY - y) < 12;
+      if (!samePress || this.grid.contains(e.target)) return;
+      e.stopPropagation();
+      e.preventDefault();
+    };
+    document.addEventListener('click', swallow, true);
+    setTimeout(stop, 400);
+  }
+
   bindPointer() {
     let press = null; // { i, x, y, pointerId, dragging, ghost }
     let drawFrom = -1; // right button held on this cell
@@ -287,6 +317,7 @@ export class Board {
 
     // Drop a drag in progress without a move (e.g. the screen is leaving).
     this.cancelDrag = () => {
+      this.cancelDragIn();
       if (!press?.dragging) return void (press = null);
       press.ghost.remove();
       this.cells[press.i].img.classList.remove('lifted');
@@ -297,6 +328,7 @@ export class Board {
       if (!press || e.pointerId !== press.pointerId) return;
       const p = press;
       press = null;
+      if (!cancelled) this.swallowNextClick(e.clientX, e.clientY);
       if (!p.dragging) {
         if (!cancelled) this.tapped(this.sqAt(p.i));
         return;
@@ -316,6 +348,53 @@ export class Board {
       finish(e, false);
     });
     this.grid.addEventListener('pointercancel', (e) => finish(e, true));
+  }
+
+  // A press on something outside the board that holds a piece (a crazyhouse
+  // pocket). A small movement is a tap: onTap(source, {}). Further, it drags
+  // the piece: onTap(source, { dragStart: true }) to select it, then on
+  // release over a square, onDrop(source, sq). `source` is whatever the
+  // caller uses to name it (a drop code).
+  dragIn(e, source, src) {
+    if (e.button !== 0) return;
+    e.preventDefault(); // no text selection or native image drag
+    const start = { x: e.clientX, y: e.clientY };
+    let ghost = null;
+    const size = this.cells[0].el.getBoundingClientRect().width * 0.88;
+    // On the window, not the pressed element: selecting the piece redraws its
+    // pocket, which replaces that element mid-drag.
+    const move = (ev) => {
+      if (ev.pointerId !== e.pointerId) return;
+      if (!ghost) {
+        if (Math.hypot(ev.clientX - start.x, ev.clientY - start.y) < DRAG_START_PX) return;
+        ghost = h('img.piece.ghost', { src, alt: '', style: { width: size + 'px', height: size + 'px' } });
+        document.body.append(ghost);
+        this.onTap?.(source, { dragStart: true });
+      }
+      ghost.style.transform = `translate(${ev.clientX - size / 2}px, ${ev.clientY - size / 2}px)`;
+    };
+    const end = (ev, cancelled) => {
+      if (ev.pointerId !== e.pointerId) return;
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', cancel);
+      this.cancelDragIn = () => {};
+      if (!cancelled) this.swallowNextClick(ev.clientX, ev.clientY);
+      if (!ghost) {
+        if (!cancelled) this.onTap?.(source, {});
+        return;
+      }
+      ghost.remove();
+      const i = cancelled ? -1 : this.cellIndexAt(ev.clientX, ev.clientY);
+      if (i >= 0) this.onDrop?.(source, this.sqAt(i));
+    };
+    const up = (ev) => end(ev, false);
+    const cancel = (ev) => end(ev, true);
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', cancel);
+    // Leaving the screen mid-drag: drop it without a move.
+    this.cancelDragIn = () => end({ pointerId: e.pointerId }, true);
   }
 
   bindKeys() {

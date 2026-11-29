@@ -6,7 +6,10 @@
 // (sideAt), not from alternating: a side with two moves in a row maximises
 // (or minimises) twice.
 
-import { legalMoves, makeMove, sideAt, isInCheck } from './engine.js';
+import {
+  legalMoves, makeMove, sideAt, isInCheck, rulesOf, kingSquare, HILL, HAND_TYPES, other,
+  visibleSquares, fromBoard, findMove, legalCaptures,
+} from './engine.js';
 
 // Knights are rated above bishops: with double moves a knight's forks and
 // short hops land more often.
@@ -39,15 +42,34 @@ const PST = {
     20, 20, 0, 0, 0, 0, 20, 20, 20, 30, 10, 0, 0, 10, 30, 20],
 };
 
+// King of the hill: a bonus for the king by its distance (in king steps) to
+// the nearest centre square. Racing kings: by how far up the board it is.
+const HILL_BONUS = [400, 160, 60, 15, 0, 0, 0, 0];
+const RACE_BONUS = [0, 0, 60, 140, 240, 380, 560, 800]; // index: ranks climbed, 0..7
+const hillDistance = (k) => Math.min(...HILL.map((h) => Math.max(Math.abs((h >> 3) - (k >> 3)), Math.abs((h & 7) - (k & 7)))));
+
 export function evaluate(state) {
   if (state.winner) return terminalScore(state);
+  const rules = rulesOf(state);
+  // A king that is racing or heading for the centre shouldn't be kept home.
+  const kingTable = !(rules.hill || rules.race);
   let score = 0;
   state.board.forEach((p, i) => {
     if (!p) return;
     const t = p[1];
-    if (p[0] === 'w') score += VALUE[t] + PST[t][i];
-    else score -= VALUE[t] + PST[t][(7 - (i >> 3)) * 8 + (i & 7)]; // mirror the square
+    const table = rules.race || (t === 'k' && !kingTable) ? 0 : PST[t][p[0] === 'w' ? i : (7 - (i >> 3)) * 8 + (i & 7)]; // mirror for Black
+    score += (p[0] === 'w' ? 1 : -1) * (VALUE[t] + table);
   });
+  if (state.hands) {
+    for (const t of HAND_TYPES) score += (state.hands.w[t] - state.hands.b[t]) * VALUE[t];
+  }
+  for (const side of ['w', 'b']) {
+    const k = kingSquare(state.board, side);
+    if (k < 0) continue;
+    const sign = side === 'w' ? 1 : -1;
+    if (rules.hill) score += sign * HILL_BONUS[hillDistance(k)];
+    if (rules.race) score += sign * RACE_BONUS[7 - (k >> 3)];
+  }
   return score;
 }
 
@@ -76,13 +98,16 @@ function captureScore(m) {
   return VALUE[m.captured[1]] * 10 - VALUE[m.piece[1]] / 10;
 }
 
-function keyOf(st) {
+export function keyOf(st) {
   // The ply is part of the key: the same board with a different ply can have
   // a different side to move, and a different run of moves ahead.
   const c = st.castle;
-  return st.board.map((p) => p || '..').join('') + st.ply +
-    (c.w.k ? 'K' : '') + (c.w.q ? 'Q' : '') + (c.b.k ? 'k' : '') + (c.b.q ? 'q' : '') +
+  let key = st.board.map((p) => p || '..').join('') + st.ply +
+    ':' + c.w.k + ',' + c.w.q + ',' + c.b.k + ',' + c.b.q +
     (st.ep ? st.ep.sq + st.ep.side : '-');
+  if (st.hands) key += '|' + HAND_TYPES.map((t) => st.hands.w[t] + '.' + st.hands.b[t]).join(',') + '|' + st.promoted.join(',') + '/' + st.dropped;
+  if (st.race) key += st.race;
+  return key;
 }
 
 class Searcher {
@@ -116,8 +141,7 @@ class Searcher {
       if (max) { if (stand >= beta) return stand; alpha = Math.max(alpha, stand); }
       else { if (stand <= alpha) return stand; beta = Math.min(beta, stand); }
     }
-    const moves = legalMoves(st)
-      .filter((m) => inCheck || m.captured || m.promo)
+    const moves = (inCheck ? legalMoves(st) : legalCaptures(st))
       .sort((a, b) => captureScore(b) - captureScore(a));
     for (const m of moves) {
       const v = this.quiesce(makeMove(st, m), alpha, beta, depth - 1);
@@ -232,6 +256,9 @@ export const LEVELS = {
   expert: { depth: 6, timeMs: 2500 },
 };
 const ATTENTIVE = { depth: 2, qDepth: 2, timeMs: 1000, safetyDepth: 4, safetyMs: 600 };
+// Crazyhouse has a hundred or more moves a side (the drops), so the same
+// checks need longer; without it they run out of time and miss threats.
+const ATTENTIVE_DROPS = { ...ATTENTIVE, timeMs: 2000, safetyMs: 1500 };
 
 export function chooseMove(state, level = 'normal', random = Math.random) {
   const { careless, slack, aim, depth, timeMs, winFrom = 0 } = LEVELS[level];
@@ -240,6 +267,7 @@ export function chooseMove(state, level = 'normal', random = Math.random) {
   if (depth) return analyse(state, { depth, timeMs }).move;
 
   const me = sideAt(state.ply);
+  const budget = state.hands ? ATTENTIVE_DROPS : ATTENTIVE;
   const mine = (score) => (me === 'w' ? score : -score);
   const holdingBack = state.ply < winFrom;
   const attentive = holdingBack || random() >= careless;
@@ -254,17 +282,30 @@ export function chooseMove(state, level = 'normal', random = Math.random) {
     // Score each move with a short search, likeliest first, within a time
     // budget. Moves it doesn't reach are dropped (unless none were reached).
     scored.sort((x, y) => y.s - x.s);
-    searcher = new Searcher(Date.now() + ATTENTIVE.timeMs, ATTENTIVE.qDepth);
+    searcher = new Searcher(Date.now() + budget.timeMs, budget.qDepth);
     let reached = 0;
+    // A move needs an exact score only if it could be picked: near the goal
+    // found so far. Below a floor well under that (more than twice the slack),
+    // the search only has to show the move is worse, which is much quicker.
+    // (Wins a level leaves out don't move the goal.)
+    const leaveOutWins = aim != null || holdingBack;
+    let goal = -Infinity;
     try {
       for (const x of scored) {
-        if (!x.after.winner) x.s = mine(searcher.search(x.after, ATTENTIVE.depth, -Infinity, Infinity).score);
+        if (!x.after.winner) {
+          const floor = goal - 2 * slack - 50;
+          const [alpha, beta] = me === 'w' ? [floor, Infinity] : [-Infinity, -floor];
+          x.s = mine(searcher.search(x.after, budget.depth, alpha, beta).score);
+          x.bound = x.s <= floor; // only "no better than this": never picked over a scored move
+        }
+        if (!(leaveOutWins && x.s >= MATE_ZONE)) goal = Math.max(goal, aim != null ? Math.min(x.s, aim) : x.s);
         reached++;
       }
     } catch (e) {
       if (e !== TIMEOUT) throw e;
     }
     if (reached) pool = scored.slice(0, reached);
+    if (pool.some((x) => !x.bound)) pool = pool.filter((x) => !x.bound);
   }
 
   if (aim != null && !holdingBack) {
@@ -276,7 +317,7 @@ export function chooseMove(state, level = 'normal', random = Math.random) {
   // Pick a move; when attentive, make sure it doesn't lose the king by force a
   // little further ahead than the short search sees. If it does, mark it lost
   // and pick again.
-  if (searcher) searcher.deadline = Date.now() + ATTENTIVE.safetyMs;
+  if (searcher) searcher.deadline = Date.now() + budget.safetyMs;
   for (;;) {
     const x = pick(pool, { aim, slack, holdingBack }, random);
     if (!searcher || x.s <= -MATE_ZONE) return x.m;
@@ -323,4 +364,68 @@ function losesKing(searcher, after, me) {
 function winsThisTurn(after, me) {
   if (after.winner) return after.winner === me;
   return sideAt(after.ply) === me && legalMoves(after).some((m) => m.captured?.[1] === 'k');
+}
+
+// ---------- Fog of war ----------
+
+// What `me` believes the board is, having seen only what its own pieces see:
+// what is in sight now, plus each of the opponent's pieces where it was last
+// seen. It knows how many pieces the opponent has (the start, less what it has
+// taken), so when it remembers too many, some have moved out of sight: the
+// ones seen longest ago (the king last) are forgotten. The opponent's castling
+// rights are assumed kept until its king or rook is seen off its square. The
+// bot plays on this guess, not the real board.
+export function believe(states, me) {
+  const enemy = other(me);
+  const mem = states[0].board.slice(); // everyone knows the starting position
+  const seenAt = new Array(64).fill(0);
+  // The opponent's castling rights, as far as can be told (its own are known).
+  const rights = { ...states[0].castle[enemy] };
+  const kingHome = states[0].board.indexOf(enemy + 'k');
+  states.forEach((st, i) => {
+    const seen = visibleSquares(st.board, me);
+    for (let sq = 0; sq < 64; sq++) {
+      if (seen[sq]) {
+        mem[sq] = st.board[sq];
+        seenAt[sq] = i;
+      } else if (mem[sq]?.[0] !== enemy) {
+        mem[sq] = null; // your own pieces are always in sight, so that one moved
+      }
+    }
+    // The king is one piece: seen somewhere, it isn't anywhere else.
+    const kingSeen = st.board.some((p, sq) => p === enemy + 'k' && seen[sq]);
+    if (kingSeen) for (let sq = 0; sq < 64; sq++) if (!seen[sq] && mem[sq] === enemy + 'k') mem[sq] = null;
+    // Its castling rights: given up once its king is seen anywhere but home
+    // (or home is seen without it), or that rook's square is seen without it.
+    const kingAway = (seen[kingHome] && st.board[kingHome] !== enemy + 'k') ||
+      st.board.some((p, sq) => p === enemy + 'k' && seen[sq] && sq !== kingHome);
+    for (const wing of ['k', 'q']) {
+      const rook = rights[wing];
+      if (rook == null) continue;
+      if (kingAway || (seen[rook] && st.board[rook] !== enemy + 'r')) rights[wing] = null;
+    }
+    const count = st.board.filter((p) => p?.[0] === enemy).length;
+    const remembered = [];
+    for (let sq = 0; sq < 64; sq++) if (mem[sq]?.[0] === enemy && !seen[sq]) remembered.push(sq);
+    const extra = mem.filter((p) => p?.[0] === enemy).length - count;
+    if (extra > 0) {
+      const freshness = (sq) => (mem[sq][1] === 'k' ? Infinity : seenAt[sq]);
+      remembered.sort((a, b) => freshness(a) - freshness(b));
+      for (const sq of remembered.slice(0, extra)) mem[sq] = null;
+    }
+  });
+  const last = states[states.length - 1];
+  return fromBoard(mem, last.ply, { [me]: last.castle[me], [enemy]: rights }, null, { variant: last.variant, c960: last.c960 });
+}
+
+// The bot's move in fog of war: chosen on what it believes, then played on the
+// real board (the moves of its own pieces are the same on both, since a piece
+// sees every square it can move to). Falls back to any legal move.
+export function chooseFogMove(states, level, random = Math.random) {
+  const real = states[states.length - 1];
+  const moves = legalMoves(real);
+  if (!moves.length) return null;
+  const guess = believe(states, sideAt(real.ply));
+  const m = chooseMove(guess, level, random);
+  return (m && findMove(real, m.from, m.to)) || moves[Math.floor(random() * moves.length)];
 }
