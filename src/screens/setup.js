@@ -51,44 +51,62 @@ function variantPicture(variant, shuffle) {
   });
 }
 
-// The variants as a grid of tiles, each with its starting board. Works like
-// choice() in dom.js: { el, value() }, onChange(value) on a pick.
-function variantTiles(value, onChange) {
-  let current = VARIANTS[value] ? value : 'standard';
-  const tiles = Object.entries(VARIANTS).map(([v, rules]) => {
-    const art = h('span.tile-art');
-    const el = h('button.tile', {
-      type: 'button',
-      'aria-pressed': String(v === current),
-      onclick: () => {
-        current = v;
-        tiles.forEach((t) => t.el.setAttribute('aria-pressed', String(t.v === v)));
-        onChange(v);
-      },
-    }, h('span.tile-name', {}, rules.name), art);
-    return { v, el, art };
+// A tile: a name over a picture. `pressed` for a choice or an on/off switch.
+const tile = (name, art, pressed, onclick) =>
+  h('button.tile', { type: 'button', 'aria-pressed': String(pressed), onclick }, h('span.tile-name', {}, name), art);
+
+// The variants as tiles (as many to a row as fit), which combine: chess960
+// goes on top of any variant that allows it, so "crazyhouse + chess960". The
+// engine plays one rules variant at a time, so picking one turns off the
+// others, and picking anything turns off what it can't go with; picking a
+// chosen variant again turns it off ("standard" is none). Each tile shows
+// its starting board; chess960's shows the chosen variant from a shuffled
+// back rank (each game draws its own). Returns { el, variant(), c960() };
+// onChange() after every pick.
+function variantPicker(saved, onChange) {
+  let variant = VARIANTS[saved.variant] ? saved.variant : 'standard';
+  let c960 = saved.start === '960' && !!VARIANTS[variant].allows960;
+  const shuffle = (STANDARD_960 + 1 + Math.floor(Math.random() * 959)) % 960;
+
+  const tiles = Object.entries(VARIANTS).map(([v, rules]) => ({
+    v,
+    el: tile(rules.name, h('span.tile-art', {}, variantPicture(v, null)), false, () => {
+      variant = v === variant ? 'standard' : v;
+      if (!VARIANTS[variant].allows960) c960 = false;
+      update();
+    }),
+  }));
+  const art960 = h('span.tile-art');
+  const tile960 = tile('chess960', art960, false, () => {
+    c960 = !c960;
+    if (c960 && !VARIANTS[variant].allows960) variant = 'standard';
+    update();
   });
-  return {
-    el: h('fieldset.choices.tiles', {}, h('legend', {}, 'variant'), h('div.tile-grid', {}, tiles.map((t) => t.el))),
-    value: () => current,
-    // Each tile's board, from back rank `shuffle` where the variant allows one.
-    draw(shuffle) {
-      for (const t of tiles) t.art.replaceChildren(variantPicture(t.v, shuffle));
-    },
-  };
+  const picked = h('p.variant-pick', { 'aria-live': 'polite' });
+
+  let drawn = null;
+  function update(notify = true) {
+    tiles.forEach((t) => t.el.setAttribute('aria-pressed', String(t.v === variant)));
+    tile960.setAttribute('aria-pressed', String(c960));
+    const under = VARIANTS[variant].allows960 ? variant : 'standard';
+    if (drawn !== under) art960.replaceChildren(variantPicture((drawn = under), shuffle));
+    picked.textContent = variant === 'standard' && c960 ? 'chess960'
+      : VARIANTS[variant].name + (c960 ? ' + chess960' : '');
+    if (notify) onChange?.();
+  }
+  const el = h('fieldset.choices.tiles', {},
+    h('legend', {}, 'variant'),
+    h('div.tile-grid', {}, tiles.map((t) => t.el), tile960),
+    picked);
+  update(false);
+  return { el, variant: () => variant, c960: () => c960 };
 }
 
 export default function setup() {
   const saved = getPrefs().setup;
 
-  const variant = variantTiles(saved.variant, refresh);
-  const startPos = choice('back rank', [['usual', 'usual'], ['960', 'chess960']], saved.start, refresh);
+  const variant = variantPicker(saved, () => refresh());
   const variantNote = h('p.note');
-  const startNote = h('p.note', {}, C960_NOTE);
-  const startGroup = h('div.setup-group', {}, startPos.el, startNote);
-  // The shuffle the tiles show while chess960 is chosen (each game draws its own).
-  const shuffle = (STANDARD_960 + 1 + Math.floor(Math.random() * 959)) % 960;
-  let drawnWith;
 
   const opponent = choice('opponent', [['bot', 'the bot'], ['friend', 'a friend']], saved.opponent, refresh);
   const you = choice('you play', [['w', 'white'], ['b', 'black'], ['random', 'random']], saved.you);
@@ -104,16 +122,15 @@ export default function setup() {
 
   const keepNote = unfinishedGame() ? h('p.note', {}, 'your unfinished game stays in past games.') : null;
 
-  const is960 = () => VARIANTS[variant.value()].allows960 && startPos.value() === '960';
-
   function refresh() {
     const vsBot = opponent.value() === 'bot';
-    const v = variant.value();
-    const pictureShuffle = startPos.value() === '960' ? shuffle : null;
-    if (pictureShuffle !== drawnWith) variant.draw((drawnWith = pictureShuffle));
-    variantNote.textContent = VARIANT_NOTES[v] + (v === 'fog' && !vsBot ? ' ' + FOG_FRIEND_NOTE : '');
-    startGroup.hidden = !VARIANTS[v].allows960;
-    startNote.hidden = !is960();
+    const v = variant.variant();
+    // A line for each part of the mix.
+    variantNote.textContent = [
+      v !== 'standard' || !variant.c960() ? VARIANT_NOTES[v] : null,
+      variant.c960() ? C960_NOTE : null,
+      v === 'fog' && !vsBot ? FOG_FRIEND_NOTE : null,
+    ].filter(Boolean).join(' ');
     botOptions.hidden = !vsBot;
     friendOptions.hidden = vsBot;
     // Fog of war between two players always turns the board to the mover.
@@ -131,13 +148,13 @@ export default function setup() {
   function start() {
     const picked = {
       opponent: opponent.value(), you: you.value(), level: level.value(), view: view.value(), clock: clock.value(),
-      variant: variant.value(), start: startPos.value(),
+      variant: variant.variant(), start: variant.c960() ? '960' : 'usual',
     };
     setPrefs({ setup: picked });
     const yourSide = picked.you === 'random' ? (Math.random() < 0.5 ? 'w' : 'b') : picked.you;
     const game = newGame({
       variant: picked.variant,
-      start: is960() ? Math.floor(Math.random() * 960) : null,
+      start: variant.c960() ? Math.floor(Math.random() * 960) : null,
       opponent: picked.opponent,
       botSide: yourSide === 'w' ? 'b' : 'w',
       level: picked.level,
@@ -152,7 +169,7 @@ export default function setup() {
   const el = h('section.screen.setup', {},
     topBar({ title: 'new game', onBack: () => back('') }),
     scrollFades(h('div.screen-body.scroll', {},
-      h('div.setup-group.setup-variant', {}, variant.el, variantNote, startGroup),
+      h('div.setup-group.setup-variant', {}, variant.el, variantNote),
       h('div.setup-group.setup-options', {}, opponent.el, botOptions, friendOptions))),
     h('footer.screen-foot', {},
       keepNote,

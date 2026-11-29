@@ -1,119 +1,127 @@
-// How to play: each rule acted out on a small board. Each scene plays once,
-// holds on its result, and can be replayed. Opened from the home menu.
+// How to play: a short guided intro, shown rather than told. It starts from
+// what everyone knows (chess turns alternate, so white always goes first),
+// shows the Thue–Morse order, then has you play a double move and defend
+// against one on a real board, and ends with the few remaining rules.
+// Opened from the home menu.
 
 import { h } from '../ui/dom.js';
 import { topBar } from '../ui/layout.js';
-import { Board, piecesFrom, squareIndex, sideMark } from '../ui/board.js';
+import { Board, sideMark } from '../ui/board.js';
 import { go, back } from '../router.js';
-import { sideAt } from '../engine.js';
+import { setPrefs } from '../store.js';
+import { fromBoard, legalMoves, makeMove, isInCheck, sideAt, square } from '../engine.js';
 
-const FIRST_STEP_MS = 1200;
-const STEP_MS = 1600;
+const STEP_MS = 900;
+const RESET_MS = 1800;
 
-// Board lessons: a start position, then steps, one per move in `turns`.
-// A step moves a piece ({ move: 'c1c4' }) or shows a move that is not allowed
-// ({ refuse: 'b2c3' }). `intro` is the line under the board before the first
-// step; `say` is the line after each step.
+const alternate = (n) => (n % 2 === 0 ? 'w' : 'b');
+
+// The steps. `turns`: a row of turns in pairs, in the order `order(n)`.
+// `puzzle`: a position to play on, `start` with side `you` to move at `ply`;
+// `check(first, now)` judges each of your moves. `rules`: the rest, a line each.
 export const LESSONS = [
   {
-    title: 'take the king',
-    text: 'Taking the king wins. With two moves in a row, check first, then take it.',
-    size: 4,
-    start: { a1: 'wk', c1: 'wr', d4: 'bk' },
-    turns: ['w', 'w'],
-    intro: 'white is about to move twice',
-    steps: [
-      { move: 'c1c4', check: 'd4', say: '1st move: check' },
-      { move: 'c4d4', say: '2nd move: the king is taken. white wins.' },
+    title: 'in chess, turns go white, black, white, black.',
+    turns: alternate,
+    then: 'so white always goes first. that’s an edge.',
+  },
+  {
+    title: 'here, they go white, black, black, white…',
+    turns: sideAt,
+    then: 'each pair has one move each, and who goes first switches. so sometimes you get two moves in a row.',
+  },
+  {
+    title: 'you have two moves. take the king.',
+    puzzle: {
+      start: { g1: 'wk', a1: 'wr', f2: 'wp', g2: 'wp', h2: 'wp', e8: 'bk', d7: 'bp', f7: 'bp', g7: 'bp', h7: 'bp' },
+      ply: 5,
+      you: 'w',
+      turns: ['you', 'you'],
+      intro: 'move the rook.',
+      hint: (s, first) => (s.ply === first.ply ? ['a1'] : ['e8']),
+      check(first, s) {
+        if (s.winner === 'w') return { done: 'you took the king. that’s how you win: check, then take.' };
+        if (s.ply > first.ply + 1) return { fail: 'so close: your second move has to take the king.' };
+        if (isInCheck(s.board, 'b')) return { say: 'check! now take the king.' };
+        return { fail: 'that doesn’t attack the king, so your second move can’t take it. check first.' };
+      },
+    },
+  },
+  {
+    title: 'black moves twice next. keep your king safe.',
+    puzzle: {
+      start: { e1: 'wk', d2: 'wp', e2: 'wp', f2: 'wp', c3: 'wn', h8: 'bk', a8: 'br', g7: 'bp', h7: 'bp' },
+      ply: 0,
+      you: 'w',
+      turns: ['you', 'black', 'black'],
+      intro: 'the rook could check, then take. stop it.',
+      hint: (s, first) => (s.ply === first.ply ? ['a8'] : []),
+      check(first, s) {
+        const line = kingTakenIn2(s, 'w');
+        if (line) return { fail: 'black checks, then takes your king. block its way.', reply: line };
+        return { done: 'safe: black can’t reach your king in two moves. always look two moves ahead.' };
+      },
+    },
+  },
+  {
+    title: 'the rest is chess.',
+    rules: [
+      'between your two moves you may be in check. the second must get you out.',
+      'kings end a turn at least two squares apart.',
+      'checkmate wins too. stalemate draws. pawns become queens.',
     ],
-  },
-  {
-    title: 'the turn order',
-    sequence: true,
-    text: 'Turns follow the Thue–Morse sequence, so double moves keep coming. Watch for your opponent’s.',
-    then: 'Each pair has one white and one black move: neither side gets ahead.',
-  },
-  {
-    title: 'check in between',
-    text: 'Your king may be in check between your two moves. The second must get it out.',
-    size: 4,
-    start: { a1: 'wk', d2: 'br', d4: 'bk' },
-    turns: ['w', 'w'],
-    intro: 'white is about to move twice',
-    steps: [
-      { move: 'a1a2', check: 'a2', say: '1st move: in check, allowed for now' },
-      { move: 'a2a3', say: '2nd move: safe again as the turn ends' },
-    ],
-  },
-  {
-    title: 'kings keep apart',
-    text: 'End your turn with two clear squares between the kings, so no king can walk up and take the other.',
-    size: 5,
-    start: { b2: 'wk', e5: 'bk' },
-    zone: 'e5',
-    turns: ['w', 'w'],
-    intro: 'red: too close to end a turn there',
-    steps: [
-      { move: 'b2c3', say: '1st move: into the red, allowed for now' },
-      { move: 'c3b3', say: '2nd move: two squares between again. turn over.' },
-    ],
-  },
-  {
-    title: 'no ending close',
-    text: 'With a single move there’s no second move to step back out, so the red is off limits.',
-    size: 5,
-    start: { b2: 'wk', e5: 'bk' },
-    zone: 'e5',
-    turns: ['w'],
-    intro: 'white has a single move',
-    steps: [{ refuse: 'b2c3', say: 'not allowed: the turn would end too close' }],
-  },
-  {
-    title: 'everything else',
-    text: 'The rest is normal chess. Checkmate wins, stalemate draws, pawns become queens.',
-    size: 4,
-    start: { a1: 'wk', a2: 'wp', b2: 'wp', d3: 'br', d4: 'bk' },
-    turns: ['b'],
-    intro: 'black to move',
-    steps: [{ move: 'd3d1', check: 'a1', say: 'checkmate. black wins.' }],
   },
 ];
 
+// Two moves by the side to move that take `side`'s king, or null.
+function kingTakenIn2(s, side) {
+  for (const m1 of legalMoves(s)) {
+    const s1 = makeMove(s, m1);
+    if (s1.winner) continue;
+    const m2 = legalMoves(s1).find((m) => m.captured === side + 'k');
+    if (m2) return [m1, m2];
+  }
+  return null;
+}
+
 export default function learn() {
+  setPrefs({ learnSeen: true });
   let page = 0;
   let stopScene = () => {};
 
   const stage = h('div.lesson-stage');
   const title = h('h2.lesson-title');
-  const text = h('p.lesson-text');
   const dots = h('div.dots', {}, LESSONS.map((l, i) =>
-    h('button.dot', { type: 'button', 'aria-label': l.title, onclick: () => open(i) })));
+    h('button.dot', { type: 'button', 'aria-label': 'step ' + (i + 1), onclick: () => open(i) })));
   const prevBtn = h('button.btn', { type: 'button', onclick: () => open(page - 1) }, 'back');
-  const nextBtn = h('button.btn.primary', { type: 'button', onclick: () => (page === LESSONS.length - 1 ? go('new') : open(page + 1)) });
+  const nextBtn = h('button.btn', { type: 'button', onclick: () => (page === LESSONS.length - 1 ? go('new') : open(page + 1)) });
 
   const el = h('section.screen.learn', {},
     topBar({ title: 'how to play', onBack: () => back('') }),
-    h('div.lesson', {}, stage, title, text),
+    h('div.lesson', {}, title, stage),
     h('footer.screen-foot', {}, dots, h('div.foot-actions', {}, prevBtn, nextBtn)));
 
   const lessonEl = el.querySelector('.lesson');
   swipe(lessonEl, (dir) => open(page + dir));
 
-  // The board takes whatever height is left: on a short screen (a phone with
-  // the browser's toolbars showing) it shrinks by exactly the overflow, so the
-  // text never runs under the buttons. Refitted when the screen or the
-  // caption (which can wrap to two lines) changes size.
+  // The board takes whatever height is left: on a short screen it shrinks by
+  // exactly the overflow, so the words never run under the buttons.
   function fitBoard() {
     const board = stage.querySelector('.lesson-board');
     if (!board || !lessonEl.isConnected) return;
     board.style.width = '';
-    // In landscape the lesson's parts sit in the screen's grid (style.css), so
-    // the screen is what must not overflow.
     const box = getComputedStyle(lessonEl).display === 'contents' ? el : lessonEl;
     const overflow = box.scrollHeight - box.clientHeight;
-    if (overflow > 0) board.style.width = Math.max(120, board.offsetWidth - overflow) + 'px';
+    if (overflow > 0) board.style.width = Math.max(160, board.offsetWidth - overflow) + 'px';
   }
   const fitter = new ResizeObserver(() => fitBoard());
+
+  // "next" is a plain "skip" until a step's task is done.
+  function setDone(done) {
+    const last = page === LESSONS.length - 1;
+    nextBtn.textContent = last ? 'start playing' : done ? 'next' : 'skip';
+    nextBtn.classList.toggle('primary', done || last);
+  }
 
   function open(i) {
     if (i < 0 || i >= LESSONS.length) return;
@@ -121,116 +129,141 @@ export default function learn() {
     stopScene();
     const lesson = LESSONS[i];
     title.textContent = lesson.title;
-    text.textContent = lesson.text;
-    stopScene = lesson.sequence ? sequenceScene(stage, lesson) : boardScene(stage, lesson);
+    setDone(!lesson.puzzle);
+    stopScene = lesson.turns ? turnsScene(stage, lesson)
+      : lesson.puzzle ? puzzleScene(stage, lesson, () => setDone(true))
+      : rulesScene(stage, lesson);
     fitter.disconnect();
     fitter.observe(lessonEl);
     fitter.observe(el);
-    const caption = stage.querySelector('.lesson-caption');
-    if (caption) fitter.observe(caption);
     [...dots.children].forEach((d, j) => d.setAttribute('aria-current', String(j === i)));
     prevBtn.disabled = i === 0;
-    nextBtn.textContent = i === LESSONS.length - 1 ? 'start playing' : 'next';
   }
 
   open(0);
   return { el, enter: fitBoard, leave: () => { stopScene(); fitter.disconnect(); } };
 }
 
-// Sixteen turns appear one by one, then the pairs are outlined.
-function sequenceScene(stage, lesson) {
-  const turn = (n) => h('span.seq-turn', { class: sideAt(n), style: { animationDelay: n * 110 + 'ms' } }, n + 1);
+// Sixteen turns appear one by one, in pairs; then what they mean. In the
+// Thue–Morse order the double moves (a side's two in a row) are marked.
+function turnsScene(stage, lesson) {
+  const doubled = (n) => lesson.turns(n) === lesson.turns(n + 1) || (n > 0 && lesson.turns(n) === lesson.turns(n - 1));
+  const turn = (n) => h('span.seq-turn', { class: lesson.turns(n) + (doubled(n) ? ' doubled' : ''), style: { animationDelay: n * 90 + 'ms' } });
   const pairs = Array.from({ length: 8 }, (_, k) => h('span.seq-pair', {}, turn(2 * k), turn(2 * k + 1)));
-  const grid = h('div.seq-grid', { 'aria-label': 'white, black, black, white, black, white, white, black, …' }, pairs);
+  const names = Array.from({ length: 8 }, (_, n) => (lesson.turns(n) === 'w' ? 'white' : 'black')).join(', ');
+  const grid = h('div.seq-grid', { role: 'img', 'aria-label': names + ', …' }, pairs);
   const say = h('p.lesson-say', { 'aria-live': 'polite' });
-  const replay = h('button.link-btn', { type: 'button', hidden: true, onclick: () => run() }, 'replay');
-  stage.replaceChildren(grid, h('div.lesson-caption', {}, say, replay));
-  let timer = 0;
-  function run() {
-    clearTimeout(timer);
-    replay.hidden = true;
-    say.textContent = '';
-    grid.classList.remove('paired');
-    // Restart the turns' pop-in animation.
-    grid.querySelectorAll('.seq-turn').forEach((t) => { t.style.animation = 'none'; t.offsetWidth; t.style.animation = ''; });
-    timer = setTimeout(() => {
-      grid.classList.add('paired');
-      say.textContent = lesson.then;
-      timer = setTimeout(() => { replay.hidden = false; }, 600);
-    }, 16 * 110 + 700);
-  }
-  run();
+  stage.replaceChildren(grid, say);
+  const timer = setTimeout(() => {
+    grid.classList.add('shown');
+    say.textContent = lesson.then;
+  }, 16 * 90 + 300);
   return () => clearTimeout(timer);
 }
 
-function boardScene(stage, lesson) {
-  const n = lesson.size;
-  const sq = (name) => squareIndex(name, n, n);
-  const board = new Board({ files: n, ranks: n, label: lesson.title, interactive: false });
-  const say = h('p.lesson-say', { 'aria-live': 'polite' });
-  const turns = h('ol.strip.mini', { 'aria-label': 'moves in this turn' });
-  const replay = h('button.link-btn', { type: 'button', onclick: () => run() }, 'replay');
-  // The caption and, once the scene is over, "replay" share a line.
-  stage.replaceChildren(h('div.lesson-board', {}, board.el), turns, h('div.lesson-caption', {}, say, replay));
+function rulesScene(stage, lesson) {
+  stage.replaceChildren(h('ul.lesson-rules', {}, lesson.rules.map((r) => h('li', {}, r))));
+  return () => {};
+}
 
-  const zone = new Map();
-  if (lesson.zone) {
-    const z = sq(lesson.zone);
-    for (let i = 0; i < n * n; i++) {
-      const dr = Math.abs(Math.floor(i / n) - Math.floor(z / n)), dc = Math.abs((i % n) - (z % n));
-      if (i !== z && Math.max(dr, dc) <= 2) zone.set(i, 'zone');
+// A real position to play on (the rules engine judges every move). The piece
+// to move is ringed until you start; a wrong try is explained (and, when the
+// opponent would punish it, played out), then the position resets.
+function puzzleScene(stage, lesson, onDone) {
+  const p = lesson.puzzle;
+  const board = new Board({ onTap: tap, onDrop: drop, canDrag: (sq) => mine(sq) });
+  const say = h('p.lesson-say', { 'aria-live': 'polite' });
+  const turns = h('ol.strip.mini', { 'aria-label': 'the next moves' });
+  const again = h('button.link-btn', { type: 'button', onclick: () => start() }, 'start again');
+  stage.replaceChildren(h('div.lesson-board', {}, board.el), turns, h('div.lesson-caption', {}, say, again));
+
+  let first, s, selected, busy, solved, timer = 0;
+  const mine = (sq) => !busy && !solved && s.board[sq]?.[0] === p.you && sideAt(s.ply) === p.you;
+
+  function start() {
+    clearTimeout(timer);
+    const b = new Array(64).fill(null);
+    for (const [name, piece] of Object.entries(p.start)) b[square(name)] = piece;
+    first = s = fromBoard(b, p.ply);
+    selected = null;
+    busy = false;
+    solved = false;
+    again.hidden = true;
+    say.textContent = p.intro;
+    render();
+  }
+
+  function render() {
+    const targets = new Map();
+    if (selected !== null) for (const m of legalMoves(s)) if (m.from === selected) targets.set(m.to, m.captured ? 'capture' : 'move');
+    const marks = new Map(busy || solved ? [] : p.hint(s, first).map((name) => [square(name), 'hint']));
+    const checks = new Set(['w', 'b'].filter((side) => isInCheck(s.board, side)).map((side) => s.board.indexOf(side + 'k')));
+    board.update({ pieces: s.board, selected, targets, marks, checks, last: s.last && { from: s.last.from, to: s.last.to }, coords: true, animate: true });
+    const now = s.ply - first.ply;
+    turns.replaceChildren(...p.turns.map((who, i) =>
+      h('li.turn', { class: (who === 'you' ? p.you : who === 'black' ? 'b' : 'w') + (i === now ? ' now' : '') },
+        sideMark(who === 'you' ? p.you : who === 'black' ? 'b' : 'w', 'turn-chip'),
+        h('span.turn-label', {}, who))));
+  }
+
+  function tap(sq, { dragStart } = {}) {
+    if (busy || solved) return;
+    if (selected !== null && !dragStart) {
+      const m = legalMoves(s).find((x) => x.from === selected && x.to === sq);
+      if (m) return play(m);
     }
+    selected = mine(sq) && selected !== sq ? sq : dragStart && mine(sq) ? sq : null;
+    render();
   }
 
-  // One chip per move of the turn; the one being shown is lit.
-  const drawTurns = (active) => turns.replaceChildren(...lesson.turns.map((side, i) =>
-    h('li.turn', { class: side + (i === active ? ' now' : '') },
-      sideMark(side, 'turn-chip'),
-      h('span.turn-label', {}, lesson.turns.length > 1 ? ['1st', '2nd'][i] : 'move'))));
+  function drop(from, to) {
+    const m = legalMoves(s).find((x) => x.from === from && x.to === to);
+    if (m && mine(from)) play(m);
+    else { selected = null; render(); }
+  }
 
-  let timer = 0;
-  function run() {
-    clearTimeout(timer);
-    replay.hidden = true;
-    let pieces = piecesFrom(lesson.start, n, n);
-    let last = null;
-    board.update({ pieces, marks: zone, coords: true });
-    drawTurns(-1);
-    say.textContent = lesson.intro;
-    let k = 0;
-    const next = () => {
-      const step = lesson.steps[k];
-      const marks = new Map(zone);
-      let arrows = [];
-      if (step.move) {
-        const from = sq(step.move.slice(0, 2)), to = sq(step.move.slice(2));
-        pieces = pieces.slice();
-        pieces[to] = pieces[from];
-        pieces[from] = null;
-        last = { from, to };
+  function play(m) {
+    selected = null;
+    s = makeMove(s, m);
+    const verdict = p.check(first, s);
+    if (verdict.done) {
+      solved = true;
+      say.textContent = verdict.done;
+      again.hidden = false;
+      render();
+      onDone();
+      return;
+    }
+    if (verdict.say) {
+      say.textContent = verdict.say;
+      render();
+      return;
+    }
+    // A wrong try: show what the opponent would do, then start over.
+    busy = true;
+    say.textContent = verdict.fail;
+    render();
+    const reply = verdict.reply || [];
+    const step = (k) => {
+      if (k < reply.length) {
+        s = makeMove(s, reply[k]);
+        render();
+        timer = setTimeout(() => step(k + 1), STEP_MS);
       } else {
-        const from = sq(step.refuse.slice(0, 2)), to = sq(step.refuse.slice(2));
-        marks.set(to, 'refused');
-        arrows = [{ from, to, kind: 'bad' }];
+        timer = setTimeout(start, RESET_MS);
       }
-      const checks = new Set(step.check ? [sq(step.check)] : []);
-      board.update({ pieces, marks, coords: true, last, checks, arrows, animate: true });
-      drawTurns(k);
-      say.textContent = step.say;
-      k++;
-      if (k < lesson.steps.length) timer = setTimeout(next, STEP_MS);
-      else timer = setTimeout(() => { replay.hidden = false; }, 600);
     };
-    timer = setTimeout(next, FIRST_STEP_MS);
+    timer = setTimeout(() => step(0), STEP_MS);
   }
-  run();
+
+  start();
   return () => clearTimeout(timer);
 }
 
-// Horizontal swipe to change lesson.
+// Horizontal swipe to change step (not over a board you play on).
 function swipe(el, onSwipe) {
   let start = null;
-  el.addEventListener('pointerdown', (e) => { start = { x: e.clientX, y: e.clientY }; });
+  el.addEventListener('pointerdown', (e) => { start = e.target.closest('.board') ? null : { x: e.clientX, y: e.clientY }; });
   el.addEventListener('pointerup', (e) => {
     if (!start) return;
     const dx = e.clientX - start.x, dy = e.clientY - start.y;
