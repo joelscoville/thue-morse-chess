@@ -449,3 +449,19 @@ export function piecesFrom(map, files, ranks) {
 export function squareIndex(name, files, ranks) {
   return (ranks - Number(name.slice(1))) * files + (name.charCodeAt(0) - 97);
 }
+
+// A small picture of an 8×8 position, not a control (the variant cards on the
+// new game screen): plain tiles, so a card can be one button. `hidden` and
+// `goals` are as in Board.update.
+export function miniBoard({ pieces, hidden = null, goals = null }) {
+  return h('div.board.mini', { 'aria-hidden': 'true' },
+    h('div.board-grid', { style: { gridTemplateColumns: 'repeat(8, 1fr)', gridTemplateRows: 'repeat(8, 1fr)' } },
+      pieces.map((piece, i) => {
+        const dark = ((i >> 3) + (i & 7)) % 2 === 1;
+        const fogged = !!hidden?.has(i);
+        return h('span.sq', {
+          class: [dark ? 'dark' : 'light', fogged && 'fog', goals?.has(i) && 'goal'].filter(Boolean).join(' '),
+          style: dark ? hatchStyle(i) : {},
+        }, piece && !fogged ? h('img.piece', { src: PIECE_SRC[piece], alt: '', draggable: 'false' }) : null);
+      })));
+}

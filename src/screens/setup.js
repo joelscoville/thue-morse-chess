@@ -2,11 +2,13 @@
 // "start" is pressed.
 
 import { h, choice } from '../ui/dom.js';
-import { topBar } from '../ui/layout.js';
+import { topBar, scrollFades } from '../ui/layout.js';
+import { carousel } from '../ui/carousel.js';
+import { miniBoard } from '../ui/board.js';
 import { go, back } from '../router.js';
 import { getPrefs, setPrefs, newGame, unfinishedGame } from '../store.js';
 import { CLOCK_ROWS, clockFor } from '../clock.js';
-import { VARIANTS } from '../engine.js';
+import { VARIANTS, HILL, STANDARD_960, initialState, visibleSquares } from '../engine.js';
 
 // Ways to show the board when two people share one device.
 export const VIEWS = [
@@ -24,13 +26,8 @@ const LEVELS = [
   ['expert', 'expert', 'the strongest: searches as far ahead as it can in its time.'],
 ];
 
-// Variants, played on top of the Thue–Morse turn order, as rows of a grid.
-// Each note says what changes (and how it meets double moves).
-const VARIANT_ROWS = [
-  [['standard', 'standard'], ['crazyhouse', 'crazyhouse']],
-  [['koth', 'king of the hill'], ['fog', 'fog of war']],
-  [['horde', 'horde'], ['racing', 'racing kings']],
-];
+// Variants, played on top of the Thue–Morse turn order. Each note says what
+// changes (and how it meets double moves).
 const VARIANT_NOTES = {
   standard: 'the rules from how to play.',
   crazyhouse: 'pieces you capture join your side: drop one on an empty square instead of moving. a piece dropped on the first of two moves can’t move on the second.',
@@ -39,17 +36,68 @@ const VARIANT_NOTES = {
   horde: 'white has 36 pawns and no king, and wins by taking the king; black wins by taking every white piece. pawns on the first rank can move two squares.',
   racing: 'no pawns and no checks: race your king to the 8th rank. get there on the first move of a pair, and the other side has one move to get there too and draw.',
 };
-const STARTS = [['usual', 'usual'], ['960', 'chess960']];
+const C960_NOTE = 'the back rank is shuffled, the same for both sides (one of 960 setups). castle by moving the king onto its rook.';
+
+// The variant cards: each variant from the usual back rank, then, where it
+// allows one, from a Chess960 back rank. A card's value is "variant/start".
+const CARDS = Object.entries(VARIANTS).flatMap(([variant, rules]) => [
+  { variant, start: 'usual', title: rules.name },
+  rules.allows960 && { variant, start: '960', title: variant === 'standard' ? 'chess960' : rules.name + ' + chess960' },
+].filter(Boolean).map((card) => ({ ...card, value: card.variant + '/' + card.start })));
+
+// A card's picture: the variant's starting position (a Chess960 card shows
+// one of its shuffles), with what sets the variant apart marked on it.
+function cardPicture({ variant, start }, shuffle) {
+  const rules = VARIANTS[variant];
+  const { board } = initialState({ variant, start: start === '960' ? shuffle : null });
+  const seen = rules.fog ? visibleSquares(board, 'w') : null;
+  return miniBoard({
+    pieces: board,
+    hidden: seen ? new Set(board.map((_, sq) => sq).filter((sq) => !seen[sq])) : null,
+    goals: rules.hill ? new Set(HILL) : rules.race ? new Set([0, 1, 2, 3, 4, 5, 6, 7]) : null,
+  });
+}
+
+// What a card's variant changes, for the note under the cards.
+function cardNote({ variant, start }, vsBot) {
+  return [
+    variant === 'standard' && start === '960' ? null : VARIANT_NOTES[variant],
+    variant === 'fog' && !vsBot ? 'pass the device between turns.' : null,
+    start === '960' ? C960_NOTE : null,
+  ].filter(Boolean).join(' ');
+}
+
+// A random Chess960 back rank that isn't the usual one.
+const randomShuffle = () => (STANDARD_960 + 1 + Math.floor(Math.random() * 959)) % 960;
+const SHUFFLE_MS = 2600;
 
 export default function setup() {
   const saved = getPrefs().setup;
 
-  const variant = choice('variant', VARIANT_ROWS, saved.variant, refresh);
-  const variantNote = h('p.note');
-  const startPos = choice('starting position', STARTS, saved.start, refresh);
-  const startNote = h('p.note', {}, 'the back rank is shuffled, the same for both sides (one of 960 setups). castle by moving the king onto its rook.');
-  const startGroup = h('div.setup-group', {}, startPos.el, startNote);
-  const variantGroup = h('div.setup-group', {}, variant.el, variantNote, startGroup);
+  const pictures = CARDS.map((card) => h('span.card-art', {}, cardPicture(card, randomShuffle())));
+  const descriptions = CARDS.map(() => document.createTextNode(''));
+  const savedCard = saved.variant + '/' + (VARIANTS[saved.variant]?.allows960 && saved.start === '960' ? '960' : 'usual');
+  const variant = carousel({
+    label: 'variant',
+    items: CARDS.map((card, i) => ({ ...card, art: pictures[i], description: descriptions[i] })),
+    value: savedCard,
+    onChange: refresh,
+  });
+  const card = () => CARDS.find((c) => c.value === variant.value());
+  const variantNote = h('p.note.variant-note');
+  const variantGroup = h('div.setup-group', {}, variant.el, variantNote);
+
+  // While a Chess960 card is chosen, its picture keeps reshuffling: each
+  // game draws its own back rank.
+  let shuffler = 0;
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  function reshuffle() {
+    clearInterval(shuffler);
+    const i = CARDS.indexOf(card());
+    if (CARDS[i].start !== '960' || reducedMotion.matches) return;
+    shuffler = setInterval(() => pictures[i].replaceChildren(cardPicture(CARDS[i], randomShuffle())), SHUFFLE_MS);
+  }
+  reducedMotion.addEventListener('change', reshuffle);
 
   const opponent = choice('opponent', [['bot', 'the bot'], ['friend', 'a friend']], saved.opponent, refresh);
   const you = choice('you play', [['w', 'white'], ['b', 'black'], ['random', 'random']], saved.you);
@@ -70,10 +118,10 @@ export default function setup() {
 
   function refresh() {
     const vsBot = opponent.value() === 'bot';
-    const v = variant.value();
-    variantNote.textContent = VARIANT_NOTES[v] + (v === 'fog' && !vsBot ? ' pass the device between turns.' : '');
-    startGroup.hidden = !VARIANTS[v].allows960;
-    startNote.hidden = startPos.value() !== '960';
+    const v = card().variant;
+    variantNote.textContent = cardNote(card(), vsBot);
+    CARDS.forEach((c, i) => { descriptions[i].textContent = cardNote(c, vsBot); });
+    reshuffle();
     botOptions.hidden = !vsBot;
     friendOptions.hidden = vsBot;
     // Fog of war between two players always turns the board to the mover.
@@ -91,7 +139,7 @@ export default function setup() {
   function start() {
     const picked = {
       opponent: opponent.value(), you: you.value(), level: level.value(), view: view.value(), clock: clock.value(),
-      variant: variant.value(), start: startPos.value(),
+      variant: card().variant, start: card().start,
     };
     setPrefs({ setup: picked });
     const yourSide = picked.you === 'random' ? (Math.random() < 0.5 ? 'w' : 'b') : picked.you;
@@ -112,9 +160,15 @@ export default function setup() {
 
   const el = h('section.screen.setup', {},
     topBar({ title: 'new game', onBack: () => back('') }),
-    h('div.screen-body.scroll', {}, variantGroup, opponent.el, botOptions, friendOptions),
+    scrollFades(h('div.screen-body.scroll', {}, variantGroup, opponent.el, botOptions, friendOptions)),
     h('footer.screen-foot', {},
       keepNote,
       h('button.btn.primary.wide', { type: 'button', onclick: start }, 'start')));
-  return { el };
+  return {
+    el,
+    leave() {
+      clearInterval(shuffler);
+      reducedMotion.removeEventListener('change', reshuffle);
+    },
+  };
 }
