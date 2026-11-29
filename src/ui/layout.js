@@ -37,6 +37,21 @@ export function topBar({ title, subtitle = null, onBack, actions = [] }) {
     h('div.topbar-actions', {}, actions));
 }
 
+// A scrolling box whose edges fade where there is more to scroll to, so a
+// line cut off at the edge reads as "more this way". Returns the box.
+export function scrollFades(box) {
+  const update = () => {
+    box.classList.toggle('fade-top', box.scrollTop > 1);
+    box.classList.toggle('fade-bottom', box.scrollTop + box.clientHeight < box.scrollHeight - 1);
+  };
+  box.addEventListener('scroll', update, { passive: true });
+  // The box resizes with the window; its contents, when parts are shown or hidden.
+  const sizes = new ResizeObserver(update);
+  sizes.observe(box);
+  for (const child of box.children) sizes.observe(child);
+  return box;
+}
+
 // A toolbar button: icon above a short label, like an app tab bar.
 export function toolButton(iconName, label, onclick, extra = {}) {
   return h('button.tool', { type: 'button', onclick, ...extra }, typeof iconName === 'string' ? icon(iconName) : iconName, h('span', {}, label));

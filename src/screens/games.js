@@ -1,7 +1,7 @@
 // Past games. Finished games open in review; an unfinished one opens to play on.
 
 import { h } from '../ui/dom.js';
-import { topBar } from '../ui/layout.js';
+import { topBar, scrollFades } from '../ui/layout.js';
 import { go, back } from '../router.js';
 import { listGames } from '../store.js';
 import { resultText, howItEnded } from '../notation.js';
@@ -37,7 +37,7 @@ export default function games() {
 
   const el = h('section.screen.games', {},
     topBar({ title: 'past games', onBack: () => back('') }),
-    h('div.screen-body.scroll', {},
-      rows.length ? h('ul.game-list', {}, rows) : h('p.note', {}, 'no games yet.')));
+    scrollFades(h('div.screen-body.scroll', {},
+      rows.length ? h('ul.game-list', {}, rows) : h('p.note', {}, 'no games yet.'))));
   return { el };
 }
