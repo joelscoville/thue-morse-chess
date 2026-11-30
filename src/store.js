@@ -74,7 +74,7 @@ export function unfinishedGame() {
 
 const DEFAULT_PREFS = {
   coords: true,
-  introSeen: false,
+  learnSeen: false, // opened how to play (home stops pointing newcomers to it)
   setup: { opponent: 'bot', you: 'w', level: 'normal', view: 'turn', clock: 'none', variant: 'standard', start: 'usual' },
 };
 

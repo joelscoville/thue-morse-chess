@@ -97,7 +97,9 @@ export class Board {
   //         checks: Set(sq), marks: Map(sq -> class), badge: {sq, kind, symbol},
   //         arrows: [{from, to, kind}], order: Map(sq -> '1' | '2') numbering a double move,
   //         mirror: 'w' | 'b' (draw that side's pieces upside down), animate: boolean,
-  //         hidden: Set(sq) squares in fog (drawn blank), goals: Set(sq) squares to reach }
+  //         secondSlide: { from, to } (the rook during castling),
+  //         hidden: Set(sq) squares in fog (drawn blank), goals: Set(sq) squares to reach,
+  //         hints: Set(sq) squares ringed to draw the eye (over any mark, move dot or capture ring) }
   update(view) {
     const before = this.view;
     this.view = view;
@@ -143,6 +145,7 @@ export class Board {
       cls.toggle('check', !!view.checks?.has(sq));
       cls.toggle('fog', fogged);
       cls.toggle('goal', !!view.goals?.has(sq));
+      cls.toggle('hint', !!view.hints?.has(sq));
       cell.el.dataset.mark = view.marks?.get(sq) || '';
 
       const order = view.order?.get(sq);
@@ -159,7 +162,10 @@ export class Board {
     this.drawOverlay();
 
     const moved = view.last && (!before.last || before.last.from !== view.last.from || before.last.to !== view.last.to);
-    if (view.animate && moved && before.flipped === view.flipped) this.slide(view.last.from, view.last.to);
+    if (view.animate && moved && before.flipped === view.flipped) {
+      this.slide(view.last.from, view.last.to);
+      if (view.secondSlide) this.slide(view.secondSlide.from, view.secondSlide.to);
+    }
   }
 
   // Draw the piece that just arrived at `to` starting from `from`, then let it
@@ -450,8 +456,8 @@ export function squareIndex(name, files, ranks) {
   return (ranks - Number(name.slice(1))) * files + (name.charCodeAt(0) - 97);
 }
 
-// A small picture of an 8×8 position, not a control (the variant cards on the
-// new game screen): plain tiles, so a card can be one button. `hidden` and
+// A small picture of an 8×8 position, not a control (the variant tiles on the
+// new game screen): plain squares, so a tile can be one button. `hidden` and
 // `goals` are as in Board.update.
 export function miniBoard({ pieces, hidden = null, goals = null }) {
   return h('div.board.mini', { 'aria-hidden': 'true' },

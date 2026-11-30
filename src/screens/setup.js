@@ -1,9 +1,8 @@
-// New game: pick the opponent and options, then start. Nothing happens until
-// "start" is pressed.
+// New game: pick the variant, the opponent and options, then start. Nothing
+// happens until "start" is pressed.
 
 import { h, choice } from '../ui/dom.js';
-import { topBar, scrollFades } from '../ui/layout.js';
-import { carousel } from '../ui/carousel.js';
+import { topBar, scrollFades, icon as iconEl } from '../ui/layout.js';
 import { miniBoard } from '../ui/board.js';
 import { go, back } from '../router.js';
 import { getPrefs, setPrefs, newGame, unfinishedGame } from '../store.js';
@@ -12,44 +11,25 @@ import { VARIANTS, HILL, STANDARD_960, initialState, visibleSquares } from '../e
 
 // Ways to show the board when two people share one device.
 export const VIEWS = [
-  ['turn', 'to mover', 'the board turns so whoever moves is at the bottom.'],
-  ['mirror', 'face to face', 'for a phone lying flat between you: the far player’s pieces and info face them.'],
+  ['turn', 'to mover', 'whoever moves is at the bottom.'],
+  ['mirror', 'face to face', 'for a phone lying flat between you: each side faces its player.'],
   ['fixed', 'fixed', 'white stays at the bottom.'],
 ];
 
 // Bot strengths, described by what playing them is like (how each one plays
 // is in LEVELS in search.js).
 const LEVELS = [
-  ['easy', 'easy', 'defends well but lets your mistakes go: good for getting to grips with the variant.'],
-  ['normal', 'normal', 'defends as well as easy and punishes mistakes, but doesn’t chase a forced win.'],
-  ['hard', 'hard', 'plays to win: finds forced wins a few moves ahead.'],
-  ['expert', 'expert', 'the strongest: searches as far ahead as it can in its time.'],
+  ['easy', 'easy', 'defends, but lets your mistakes go.'],
+  ['normal', 'normal', 'defends and punishes mistakes.'],
+  ['hard', 'hard', 'plays to win: finds forced wins.'],
+  ['expert', 'expert', 'the strongest: looks furthest ahead.'],
 ];
 
-// Variants, played on top of the Thue–Morse turn order. Each note says what
-// changes (and how it meets double moves).
-const VARIANT_NOTES = {
-  standard: 'the rules from how to play.',
-  crazyhouse: 'pieces you capture join your side: drop one on an empty square instead of moving. a piece dropped on the first of two moves can’t move on the second.',
-  koth: 'also win by ending your turn with your king on one of the four centre squares.',
-  fog: 'you only see the squares your pieces can reach. there is no check: any move is allowed, and taking the king wins.',
-  horde: 'white has 36 pawns and no king, and wins by taking the king; black wins by taking every white piece. pawns on the first rank can move two squares.',
-  racing: 'no pawns and no checks: race your king to the 8th rank. get there on the first move of a pair, and the other side has one move to get there too and draw.',
-};
-const C960_NOTE = 'the back rank is shuffled, the same for both sides (one of 960 setups). castle by moving the king onto its rook.';
-
-// The variant cards: each variant from the usual back rank, then, where it
-// allows one, from a Chess960 back rank. A card's value is "variant/start".
-const CARDS = Object.entries(VARIANTS).flatMap(([variant, rules]) => [
-  { variant, start: 'usual', title: rules.name },
-  rules.allows960 && { variant, start: '960', title: variant === 'standard' ? 'chess960' : rules.name + ' + chess960' },
-].filter(Boolean).map((card) => ({ ...card, value: card.variant + '/' + card.start })));
-
-// A card's picture: the variant's starting position (a Chess960 card shows
-// one of its shuffles), with what sets the variant apart marked on it.
-function cardPicture({ variant, start }, shuffle) {
+// A variant's starting position (from Chess960 back rank `shuffle`, if given),
+// with what sets it apart marked: fog as White sees it, the hill, the 8th rank.
+function variantPicture(variant, shuffle) {
   const rules = VARIANTS[variant];
-  const { board } = initialState({ variant, start: start === '960' ? shuffle : null });
+  const { board } = initialState({ variant, start: rules.allows960 ? shuffle : null });
   const seen = rules.fog ? visibleSquares(board, 'w') : null;
   return miniBoard({
     pieces: board,
@@ -58,46 +38,139 @@ function cardPicture({ variant, start }, shuffle) {
   });
 }
 
-// What a card's variant changes, for the note under the cards.
-function cardNote({ variant, start }, vsBot) {
-  return [
-    variant === 'standard' && start === '960' ? null : VARIANT_NOTES[variant],
-    variant === 'fog' && !vsBot ? 'pass the device between turns.' : null,
-    start === '960' ? C960_NOTE : null,
-  ].filter(Boolean).join(' ');
+const RESHUFFLE_MS = 2600;
+
+// What can be played, one entry each: every variant, and right after it the
+// same variant from a Chess960 back rank where it allows one ("crazyhouse +
+// chess960"). New variants, or new mixes, are new entries.
+const ENTRIES = Object.entries(VARIANTS).flatMap(([variant, rules]) => [
+  { variant, c960: false, name: rules.name },
+  ...(rules.allows960 ? [{ variant, c960: true, name: variant === 'standard' ? 'chess960' : rules.name + ' + chess960' }] : []),
+]);
+
+// The entries as tiles; pick one. On a phone they are a carousel, one row
+// to swipe through (with a mouse: arrows, or drag it); on a wide screen a grid
+// of as many to a row as fit, in a box that scrolls once there are more than
+// fit. Either way the list never runs on down the page. Each tile shows its
+// starting board; a chess960 entry, while chosen, reshuffles its back rank
+// every few seconds (each game draws its own).
+function variantPicker(saved, onChange) {
+  const randomShuffle = () => (STANDARD_960 + 1 + Math.floor(Math.random() * 959)) % 960;
+  const still = matchMedia('(prefers-reduced-motion: reduce)');
+  const savedC960 = saved.start === '960' && !!VARIANTS[saved.variant]?.allows960;
+  let chosen = ENTRIES.find((e) => e.variant === saved.variant && e.c960 === savedC960) || ENTRIES[0];
+  let reshuffler = 0;
+
+  const tiles = ENTRIES.map((entry) => {
+    const art = h('span.tile-art', {}, variantPicture(entry.variant, entry.c960 ? randomShuffle() : null));
+    const el = h('button.tile', { type: 'button', onclick() {
+      if (dragged) return; // the end of a drag, not a tap
+      chosen = entry;
+      update();
+      show(true);
+    } }, h('span.tile-name', {}, entry.name), art);
+    return { entry, el, art };
+  });
+
+  function update(notify = true) {
+    tiles.forEach((t) => t.el.setAttribute('aria-pressed', String(t.entry === chosen)));
+    clearInterval(reshuffler);
+    const t = tiles.find((x) => x.entry === chosen);
+    if (chosen.c960 && !still.matches) {
+      reshuffler = setInterval(() => t.art.replaceChildren(variantPicture(chosen.variant, randomShuffle())), RESHUFFLE_MS);
+    }
+    if (notify) onChange?.();
+  }
+  const grid = scrollFades(h('div.tile-grid.scroll', {}, tiles.map((t) => t.el)));
+  const count = h('span.tile-count', { 'aria-hidden': 'true' });
+  const step = (by, name, icon) => h('button.icon-btn.tile-step', {
+    type: 'button', 'aria-label': name, onclick: () => {
+      const next = tiles[currentIndex() + by];
+      if (next) centre(next.el, smooth());
+    },
+  }, iconEl(icon));
+  const nav = h('div.tile-nav', {}, step(-1, 'scroll left', 'prev'), count, step(1, 'scroll right', 'next'));
+
+  const smooth = () => (still.matches ? 'auto' : 'smooth');
+  function centre(tile, behavior) {
+    grid.scrollTo({ left: tile.offsetLeft - (grid.clientWidth - tile.offsetWidth) / 2, behavior });
+  }
+  // The chosen tile in view: centred in the carousel, or scrolled to in the grid.
+  function show(animate = false) {
+    const t = tiles.find((x) => x.entry === chosen).el;
+    const behavior = animate ? smooth() : 'auto';
+    if (grid.scrollWidth > grid.clientWidth) {
+      centre(t, behavior);
+    } else if (t.offsetTop < grid.scrollTop || t.offsetTop + t.offsetHeight > grid.scrollTop + grid.clientHeight) {
+      grid.scrollTo({ top: t.offsetTop - 8, behavior });
+    }
+  }
+  function currentIndex() {
+    // Carousel tiles have equal widths and gaps. Measure the span between
+    // the first and last centres to keep the counter steady for long lists.
+    const first = tiles[0].el;
+    const last = tiles.at(-1).el;
+    const span = last.offsetLeft - first.offsetLeft;
+    if (span <= 0 || grid.scrollWidth <= grid.clientWidth) return 0;
+    const offset = grid.scrollLeft + (grid.clientWidth - first.offsetWidth) / 2 - first.offsetLeft;
+    return Math.max(0, Math.min(tiles.length - 1, Math.round(offset / span * (tiles.length - 1))));
+  }
+  function where() {
+    count.textContent = `${currentIndex() + 1} / ${tiles.length}`;
+  }
+  grid.addEventListener('scroll', where, { passive: true });
+
+  // A mouse can drag the row sideways (a finger already can).
+  let drag = null, dragged = false;
+  grid.addEventListener('pointerdown', (e) => {
+    dragged = false;
+    if (e.pointerType !== 'mouse' || e.button !== 0 || grid.scrollWidth <= grid.clientWidth) return;
+    drag = { x: e.clientX, left: grid.scrollLeft };
+  });
+  window.addEventListener('pointermove', onDragMove);
+  window.addEventListener('pointerup', onDragEnd);
+  window.addEventListener('pointercancel', onDragEnd);
+  function onDragMove(e) {
+    if (!drag) return;
+    const dx = e.clientX - drag.x;
+    if (Math.abs(dx) > 5) { dragged = true; grid.classList.add('dragging'); }
+    if (dragged) grid.scrollLeft = drag.left - dx;
+  }
+  function onDragEnd() {
+    if (!drag) return;
+    drag = null;
+    grid.classList.remove('dragging');
+    setTimeout(() => { dragged = false; }); // after the click that ends the drag
+  }
+
+  const el = h('fieldset.choices.tiles', {}, h('legend', {}, 'variant'), grid, nav);
+  update(false);
+  return {
+    el,
+    variant: () => chosen.variant,
+    c960: () => chosen.c960,
+    name: () => chosen.name,
+    scroll: () => ({ left: grid.scrollLeft, top: grid.scrollTop }),
+    show(scroll) {
+      if (scroll) grid.scrollTo(scroll);
+      else show();
+      where();
+    },
+    stop() {
+      clearInterval(reshuffler);
+      window.removeEventListener('pointermove', onDragMove);
+      window.removeEventListener('pointerup', onDragEnd);
+      window.removeEventListener('pointercancel', onDragEnd);
+    },
+  };
 }
 
-// A random Chess960 back rank that isn't the usual one.
-const randomShuffle = () => (STANDARD_960 + 1 + Math.floor(Math.random() * 959)) % 960;
-const SHUFFLE_MS = 2600;
+export default function setup(_id, draft) {
+  const saved = draft?.options ?? getPrefs().setup;
 
-export default function setup() {
-  const saved = getPrefs().setup;
-
-  const pictures = CARDS.map((card) => h('span.card-art', {}, cardPicture(card, randomShuffle())));
-  const descriptions = CARDS.map(() => document.createTextNode(''));
-  const savedCard = saved.variant + '/' + (VARIANTS[saved.variant]?.allows960 && saved.start === '960' ? '960' : 'usual');
-  const variant = carousel({
-    label: 'variant',
-    items: CARDS.map((card, i) => ({ ...card, art: pictures[i], description: descriptions[i] })),
-    value: savedCard,
-    onChange: refresh,
-  });
-  const card = () => CARDS.find((c) => c.value === variant.value());
-  const variantNote = h('p.note.variant-note');
-  const variantGroup = h('div.setup-group', {}, variant.el, variantNote);
-
-  // While a Chess960 card is chosen, its picture keeps reshuffling: each
-  // game draws its own back rank.
-  let shuffler = 0;
-  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
-  function reshuffle() {
-    clearInterval(shuffler);
-    const i = CARDS.indexOf(card());
-    if (CARDS[i].start !== '960' || reducedMotion.matches) return;
-    shuffler = setInterval(() => pictures[i].replaceChildren(cardPicture(CARDS[i], randomShuffle())), SHUFFLE_MS);
-  }
-  reducedMotion.addEventListener('change', reshuffle);
+  const variant = variantPicker(saved, () => refresh());
+  const variantName = h('strong', { id: 'selected-variant' });
+  const guide = h('button.btn', { type: 'button', 'aria-describedby': 'selected-variant', onclick: openGuide }, 'show me how to play');
 
   const opponent = choice('opponent', [['bot', 'the bot'], ['friend', 'a friend']], saved.opponent, refresh);
   const you = choice('you play', [['w', 'white'], ['b', 'black'], ['random', 'random']], saved.you);
@@ -111,23 +184,19 @@ export default function setup() {
   const clockNote = h('p.note');
   const friendOptions = h('div.setup-group', {}, viewGroup, clock.el, clockNote);
 
-  const unfinished = unfinishedGame();
-  const keepNote = unfinished
-    ? h('p.note', {}, 'your unfinished game stays in past games.')
-    : null;
+  const keepNote = unfinishedGame() ? h('p.note', {}, 'your unfinished game stays in past games.') : null;
 
   function refresh() {
     const vsBot = opponent.value() === 'bot';
-    const v = card().variant;
-    variantNote.textContent = cardNote(card(), vsBot);
-    CARDS.forEach((c, i) => { descriptions[i].textContent = cardNote(c, vsBot); });
-    reshuffle();
+    const v = variant.variant();
+    // The selected tile can be out of sight while browsing the carousel.
+    variantName.textContent = variant.name();
     botOptions.hidden = !vsBot;
     friendOptions.hidden = vsBot;
     // Fog of war between two players always turns the board to the mover.
     viewGroup.hidden = v === 'fog';
-    viewNote.textContent = VIEWS.find(([v]) => v === view.value())[2];
-    levelNote.textContent = LEVELS.find(([v]) => v === level.value())[2];
+    viewNote.textContent = VIEWS.find(([x]) => x === view.value())[2];
+    levelNote.textContent = LEVELS.find(([x]) => x === level.value())[2];
     const c = clockFor(clock.value());
     // The button says the time; the one thing it can't say is how the
     // increment meets double moves.
@@ -136,17 +205,27 @@ export default function setup() {
   }
   refresh();
 
-  function start() {
-    const picked = {
+  function options() {
+    return {
       opponent: opponent.value(), you: you.value(), level: level.value(), view: view.value(), clock: clock.value(),
-      variant: card().variant, start: card().start,
+      variant: variant.variant(), start: variant.c960() ? '960' : 'usual',
     };
+  }
+
+  function openGuide() {
+    const id = variant.variant() + (variant.c960() ? '-960' : '');
+    go('variant-guide/' + id, { fromState: {
+      options: options(), tiles: variant.scroll(), bodyTop: body.scrollTop, screenTop: el.scrollTop,
+    } });
+  }
+
+  function start() {
+    const picked = options();
     setPrefs({ setup: picked });
     const yourSide = picked.you === 'random' ? (Math.random() < 0.5 ? 'w' : 'b') : picked.you;
-    const c960 = VARIANTS[picked.variant].allows960 && picked.start === '960';
     const game = newGame({
       variant: picked.variant,
-      start: c960 ? Math.floor(Math.random() * 960) : null,
+      start: picked.start === '960' ? Math.floor(Math.random() * 960) : null,
       opponent: picked.opponent,
       botSide: yourSide === 'w' ? 'b' : 'w',
       level: picked.level,
@@ -158,17 +237,23 @@ export default function setup() {
     go('play/' + game.id, { replace: true });
   }
 
+  const body = scrollFades(h('div.screen-body.scroll', {},
+    h('div.setup-group.setup-variant', {}, variant.el, h('div.variant-guide', {}, variantName, guide)),
+    h('div.setup-group.setup-options', {}, opponent.el, botOptions, friendOptions)));
   const el = h('section.screen.setup', {},
-    topBar({ title: 'new game', onBack: () => back('') }),
-    scrollFades(h('div.screen-body.scroll', {}, variantGroup, opponent.el, botOptions, friendOptions)),
+    topBar({ title: 'new game', onBack: () => back('') }), body,
     h('footer.screen-foot', {},
       keepNote,
       h('button.btn.primary.wide', { type: 'button', onclick: start }, 'start')));
   return {
-    el,
-    leave() {
-      clearInterval(shuffler);
-      reducedMotion.removeEventListener('change', reshuffle);
+    el, focus: draft ? guide : null,
+    enter() {
+      variant.show(draft?.tiles);
+      if (draft) {
+        body.scrollTop = draft.bodyTop;
+        el.scrollTop = draft.screenTop;
+      }
     },
+    leave: variant.stop,
   };
 }

@@ -1,7 +1,7 @@
 import { h } from '../ui/dom.js';
 import { go } from '../router.js';
+import { ambientGame } from '../ui/ambient.js';
 import { getPrefs, listGames, unfinishedGame } from '../store.js';
-import { sideAt } from '../engine.js';
 import { clockLabel } from '../clock.js';
 import { variantLabel } from '../notation.js';
 
@@ -26,30 +26,33 @@ export function gameTitle(game) {
   return variant ? { title: variant, subtitle: describeOpponent(game) } : { title: describeOpponent(game) };
 }
 
+// The first thing anyone sees: the name, and in one line what it changes,
+// put in terms of chess everyone knows. Someone new is pointed to the short
+// guided intro first. Behind it all, faintly, a game plays itself.
 export default function home() {
-  if (!getPrefs().introSeen) {
-    go('learn', { replace: true });
-    return null;
-  }
   const unfinished = unfinishedGame();
   const saved = listGames().length;
+  const newcomer = !saved && !getPrefs().learnSeen;
+  const ambient = ambientGame();
 
   const item = (label, detail, onclick, primary = false) =>
     h('button.menu-item', { type: 'button', onclick, class: primary ? 'primary' : '' },
       h('span.menu-label', {}, label),
       detail ? h('span.menu-detail', {}, detail) : null);
+  const learn = item('how to play', 'a minute, hands on', () => go('learn'), newcomer);
 
   const el = h('section.screen.home', {},
+    ambient.el,
     h('div.hero', {},
-      sequenceArt(),
       h('h1.title', {}, 'thue–morse', h('br'), 'chess'),
-      h('p.tagline', {}, 'chess with a fair turn order. take the king to win.')),
+      h('p.hook', {}, 'chess where white doesn’t always go first.')),
     h('nav.menu', { 'aria-label': 'Main menu' },
+      newcomer && learn,
       unfinished && item('continue', continueDetail(unfinished), () => go('play/' + unfinished.id), true),
-      item('new game', null, () => go('new'), !unfinished),
-      item('how to play', null, () => go('learn')),
+      item('new game', null, () => go('new'), !unfinished && !newcomer),
+      !newcomer && learn,
       saved ? item('past games', String(saved), () => go('games')) : null));
-  return { el };
+  return { el, enter: ambient.start, leave: ambient.stop };
 }
 
 // "vs bot · hard · move 7", with the variant on a line of its own above.
@@ -57,12 +60,4 @@ function continueDetail(game) {
   const { title, subtitle } = gameTitle(game);
   const move = ' · move ' + (game.moves.length + 1);
   return subtitle ? [title, h('br'), subtitle + move] : title + move;
-}
-
-// The first 32 turns of the game as a strip of white and black squares:
-// the Thue–Morse sequence the game is named after.
-function sequenceArt() {
-  const cells = Array.from({ length: 32 }, (_, n) =>
-    h('span.seq-cell', { class: sideAt(n), style: { animationDelay: n * 25 + 'ms' } }));
-  return h('div.seq-art', { 'aria-hidden': 'true' }, cells);
 }
