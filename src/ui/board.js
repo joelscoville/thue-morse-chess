@@ -31,6 +31,26 @@ export function pieceMark(piece, size = '') {
 export const sideMark = (side, size = '') => pieceMark(side + 'p', size);
 const DRAG_START_PX = 6;
 const MOVE_MS = 180;
+// Arrows and the grade badge, in squares (style.css sets the same sizes: an
+// arrow's line is 0.16 wide; the badge pokes 12% past its square's top and
+// right, or left, edge; its own size is measured, as it grows with the text).
+const ARROW_HALF_WIDTH = 0.08;
+const ARROW_HEAD_HALF_WIDTH = 0.22;
+const BADGE_OUT = 0.12;
+const BADGE_SIZE = 0.46; // before it's laid out
+const BADGE_SAMPLES = 10; // points across the badge, each way, minus one
+
+function distanceToSegment(px, py, x1, y1, x2, y2) {
+  const dx = x2 - x1, dy = y2 - y1;
+  const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / (dx * dx + dy * dy || 1)));
+  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+}
+
+function inTriangle(x, y, [ax, ay], [bx, by], [cx, cy]) {
+  const side = (px, py, qx, qy) => (qx - px) * (y - py) - (qy - py) * (x - px);
+  const d1 = side(ax, ay, bx, by), d2 = side(bx, by, cx, cy), d3 = side(cx, cy, ax, ay);
+  return !((d1 < 0 || d2 < 0 || d3 < 0) && (d1 > 0 || d2 > 0 || d3 > 0));
+}
 
 export class Board {
   constructor({ files = 8, ranks = 8, onTap, onDrop, canDrag, label = 'Chess board', interactive = true } = {}) {
@@ -76,6 +96,9 @@ export class Board {
     this.arrows.setAttribute('viewBox', `0 0 ${files} ${ranks}`);
     this.arrows.setAttribute('aria-hidden', 'true');
     this.el = h('div.board', { class: interactive ? '' : 'static' }, this.grid, this.arrows);
+    // The badge's size against its square changes with the board's (its text
+    // has a minimum size), so its corner is chosen again.
+    if (typeof ResizeObserver === 'function') new ResizeObserver(() => this.placeBadge()).observe(this.el);
 
     if (interactive) {
       this.bindPointer();
@@ -200,6 +223,7 @@ export class Board {
       svg.append(c);
     }
     const drawnArrows = this.drawn.arrows.map(([from, to]) => ({ from, to, kind: 'drawn' }));
+    const shapes = []; // what each arrow covers: its shaft, then its head
     for (const { from, to, kind = 'hint' } of [...(this.view.arrows || []), ...drawnArrows]) {
       const [x1, y1] = center(from), [x2, y2] = center(to);
       const len = Math.hypot(x2 - x1, y2 - y1);
@@ -211,11 +235,47 @@ export class Board {
       const line = document.createElementNS(svg.namespaceURI, 'line');
       Object.entries({ x1: x1 + ux * 0.2, y1: y1 + uy * 0.2, x2: ex, y2: ey }).forEach(([k, v]) => line.setAttribute(k, v));
       const tip = document.createElementNS(svg.namespaceURI, 'polygon');
-      const px = -uy * 0.22, py = ux * 0.22;
+      const px = -uy * ARROW_HEAD_HALF_WIDTH, py = ux * ARROW_HEAD_HALF_WIDTH;
       tip.setAttribute('points', `${x2},${y2} ${ex + px},${ey + py} ${ex - px},${ey - py}`);
       g.append(line, tip);
       svg.append(g);
+      shapes.push(
+        (x, y) => distanceToSegment(x, y, x1 + ux * 0.2, y1 + uy * 0.2, ex, ey) <= ARROW_HALF_WIDTH,
+        (x, y) => inTriangle(x, y, [x2, y2], [ex + px, ey + py], [ex - px, ey - py]),
+      );
     }
+    this.placeBadge(shapes);
+  }
+
+  // The grade badge sits on its square's top-right corner, unless an arrow
+  // runs over it there: then on the top-left one, if less of it is covered.
+  // Covered at both, it is drawn over the arrows. Measured, so it is redone
+  // when the board changes size.
+  placeBadge(shapes = this.shapes) {
+    this.shapes = shapes;
+    const badge = this.view.badge;
+    if (!badge || !shapes) return;
+    const i = this.indexOf(badge.sq);
+    const { el, badge: mark } = this.cells[i];
+    const square = el.offsetWidth;
+    const w = square ? mark.offsetWidth / square : BADGE_SIZE, h = square ? mark.offsetHeight / square : BADGE_SIZE;
+    const col = i % this.files, top = Math.floor(i / this.files) - BADGE_OUT;
+    // How much of the badge an arrow covers there: points on a grid finer
+    // than an arrow is wide, counted when under one.
+    const covered = (left) => {
+      let n = 0;
+      for (let a = 0; a <= BADGE_SAMPLES; a++) {
+        for (let b = 0; b <= BADGE_SAMPLES; b++) {
+          const x = left + (w * a) / BADGE_SAMPLES, y = top + (h * b) / BADGE_SAMPLES;
+          if (shapes.some((covers) => covers(x, y))) n++;
+        }
+      }
+      return n;
+    };
+    const right = covered(col + 1 + BADGE_OUT - w);
+    const left = right > 0 ? covered(col - BADGE_OUT) : Infinity;
+    mark.classList.toggle('left', left < right);
+    mark.classList.toggle('above', Math.min(left, right) > 0);
   }
 
   // ---------- Input ----------

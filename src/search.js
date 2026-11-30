@@ -1,14 +1,15 @@
 // Position evaluation and search, shared by the bot, game review and the
 // opening analysis tool.
 //
-// Scores are in centipawns from White's point of view. The search is plain
-// alpha-beta, except that whose turn it is comes from the Thue–Morse order
+// Scores are in centipawns from White's point of view. The search is
+// alpha-beta (principal variation search, optionally with late move
+// reductions), except that whose turn it is comes from the Thue–Morse order
 // (sideAt), not from alternating: a side with two moves in a row maximises
 // (or minimises) twice.
 
 import {
   legalMoves, makeMove, sideAt, isInCheck, rulesOf, kingSquare, HILL, HAND_TYPES, other,
-  visibleSquares, fromBoard, findMove, legalCaptures,
+  visibleSquares, fromBoard, findMove, legalCaptures, checkingDropTargets, kingPressure, playMove, settle, MAX_PLIES,
 } from './engine.js';
 
 // Knights are rated above bishops: with double moves a knight's forks and
@@ -17,6 +18,10 @@ export const VALUE = { p: 100, n: 380, b: 330, r: 500, q: 900, k: 0 };
 export const MATE = 1_000_000;
 const MATE_ZONE = MATE - 10_000;
 const Q_DEPTH = 8;
+// How far a capture's other effects (piece squares, king danger) can move
+// the score beyond the piece's value; crazyhouse king danger swings more.
+const DELTA_MARGIN = 200;
+const DELTA_MARGIN_DROPS = 450;
 
 // Piece-square tables (the "simplified evaluation function"), White's view,
 // index 0 = a8.
@@ -67,6 +72,11 @@ export function evaluate(state) {
     const k = kingSquare(state.board, side);
     if (k < 0) continue;
     const sign = side === 'w' ? 1 : -1;
+    if (state.hands) {
+      const attacker = other(side);
+      const pressure = kingPressure(state.board, k, attacker, state.hands[attacker]);
+      score -= sign * pressure * (sideAt(state.ply) === attacker && sideAt(state.ply + 1) === attacker ? 2 : 1);
+    }
     if (rules.hill) score += sign * HILL_BONUS[hillDistance(k)];
     if (rules.race) score += sign * RACE_BONUS[7 - (k >> 3)];
   }
@@ -77,6 +87,16 @@ export function evaluate(state) {
 function terminalScore(state) {
   if (state.winner === 'draw') return 0;
   return state.winner === 'w' ? MATE - state.ply : -(MATE - state.ply);
+}
+
+// Few enough pieces that having no legal move is a real possibility: at most
+// STALEMATE_PIECES besides the king, and none in hand to drop.
+const STALEMATE_PIECES = 3;
+function mayBeStalemated(st, side) {
+  if (st.hands && HAND_TYPES.some((t) => st.hands[side][t])) return false;
+  let n = 0;
+  for (const p of st.board) if (p && p[0] === side && p[1] !== 'k' && ++n > STALEMATE_PIECES) return false;
+  return true;
 }
 
 export const isMateScore = (score) => Math.abs(score) > MATE_ZONE;
@@ -111,16 +131,19 @@ export function keyOf(st) {
 }
 
 class Searcher {
-  constructor(deadline, qDepth = Q_DEPTH) {
+  constructor(deadline, qDepth = Q_DEPTH, tt = new Map(), reduce = false) {
+    this.reduce = reduce;
     this.deadline = deadline;
+    this.nodeLimit = Infinity;
     this.qDepth = qDepth;
     this.nodes = 0;
-    this.tt = new Map();
+    this.tt = tt;
     this.killers = [];
+    this.history = new Int32Array(2 * (64 + HAND_TYPES.length) * 64);
   }
 
   tick() {
-    if (++this.nodes % 2048 === 0 && Date.now() > this.deadline) throw TIMEOUT;
+    if (++this.nodes > this.nodeLimit || (this.nodes % 2048 === 0 && Date.now() > this.deadline)) throw TIMEOUT;
   }
 
   // Extends the search past the depth limit through captures (and promotions),
@@ -130,12 +153,24 @@ class Searcher {
   // move is searched. Capped at `qDepth` plies.
   quiesce(st, alpha, beta, depth) {
     this.tick();
-    const stand = evaluate(st);
-    if (st.winner || depth === 0) return stand;
+    if (st.winner) return terminalScore(st);
     const side = sideAt(st.ply);
     const max = side === 'w';
     const inCheck = isInCheck(st.board, side);
+    // Moves in the search skip the game-over check (`playMove`), so it is
+    // made here where it's cheap or matters: in check (every move is listed
+    // anyway, so mate is found), in racing kings, at the move limit, and for
+    // a side down to a few pieces (stalemate out of check needs that; testing
+    // every position for it costs far more than it ever changed).
+    if (inCheck || rulesOf(st).race || st.ply >= MAX_PLIES || mayBeStalemated(st, side)) {
+      if (inCheck) legalMoves(st); // cached on the state, so settle reuses the list
+      const settled = settle(st);
+      if (settled.winner) return terminalScore(settled);
+    }
+    const stand = evaluate(st);
+    if (depth === 0) return stand;
 
+    const immediateWin = max ? MATE - st.ply - 1 : -MATE + st.ply + 1;
     let best = inCheck ? (max ? -Infinity : Infinity) : stand;
     if (!inCheck) {
       if (max) { if (stand >= beta) return stand; alpha = Math.max(alpha, stand); }
@@ -143,91 +178,229 @@ class Searcher {
     }
     const moves = (inCheck ? legalMoves(st) : legalCaptures(st))
       .sort((a, b) => captureScore(b) - captureScore(a));
+    // Delta pruning: skip a capture that can't lift the score to the bound
+    // even if it wins the piece outright. Not when the mover moves again (it
+    // could take twice), nor for king moves (the hill and the race score
+    // where the king stands) or promotions.
+    const hopeless = !inCheck && sideAt(st.ply + 1) !== side;
+    const margin = st.hands ? DELTA_MARGIN_DROPS : DELTA_MARGIN;
     for (const m of moves) {
-      const v = this.quiesce(makeMove(st, m), alpha, beta, depth - 1);
+      const child = playMove(st, m);
+      if (hopeless && m.captured && m.captured[1] !== 'k' && m.piece[1] !== 'k' && !m.promo) {
+        // In crazyhouse the piece also goes to the capturer's hand.
+        const gain = VALUE[m.captured[1]] * (st.hands ? 2 : 1) + margin;
+        // Never one that ends the game, gives check or may stalemate: material
+        // says nothing about a mate, a stalemate or a win by the rules (like
+        // horde's last piece).
+        if ((max ? stand + gain <= alpha : stand - gain >= beta) &&
+          !child.winner && !isInCheck(child.board, other(side)) && !mayBeStalemated(child, other(side))) {
+          // The skipped capture still counts at the most it could reach, so
+          // the score returned stays a true bound (it's cached and reused).
+          best = max ? Math.max(best, stand + gain) : Math.min(best, stand - gain);
+          continue;
+        }
+      }
+      const v = this.quiesce(child, alpha, beta, depth - 1);
       if (max) { best = Math.max(best, v); alpha = Math.max(alpha, best); }
       else { best = Math.min(best, v); beta = Math.min(beta, best); }
-      if (alpha >= beta) break;
+      if (alpha >= beta || best === immediateWin) break;
     }
     return best;
   }
 
-  order(moves, first, ttMove, ply) {
-    const [k0, k1] = this.killers[ply] || [];
-    const rank = (m) => {
-      if (sameMove(m, first)) return 4e6;
-      if (sameMove(m, ttMove)) return 3e6;
-      if (m.captured || m.promo) return 2e6 + captureScore(m) + (m.promo ? 800 : 0);
-      if (sameMove(m, k0)) return 1e6 + 2;
-      if (sameMove(m, k1)) return 1e6 + 1;
-      return 0;
-    };
-    return moves.slice().sort((a, b) => rank(b) - rank(a));
+  historyIndex(m) {
+    const sideOffset = m.piece[0] === 'w' ? 0 : 64 + HAND_TYPES.length;
+    return (sideOffset + m.from) * 64 + m.to;
   }
 
-  addKiller(ply, m) {
-    if (m.captured) return;
+  order(st, moves, first, ttMove) {
+    const [k0, k1] = this.killers[st.ply] || [];
+    const checkingDrops = {};
+    if (st.hands) {
+      const side = sideAt(st.ply);
+      const king = kingSquare(st.board, other(side));
+      for (const type of HAND_TYPES) {
+        if (st.hands[side][type]) checkingDrops[type] = checkingDropTargets(st.board, king, side, type);
+      }
+    }
+    const rank = (m) => {
+      if (sameMove(m, first)) return 5e6;
+      if (m.captured?.[1] === 'k') return 4e6;
+      if (sameMove(m, ttMove)) return 3e6;
+      if (m.captured || m.promo) return 2e6 + captureScore(m) + (m.promo ? 800 : 0);
+      if (checkingDrops[m.drop]?.includes(m.to)) return 1.5e6;
+      if (sameMove(m, k0)) return 1e6 + 2;
+      if (sameMove(m, k1)) return 1e6 + 1;
+      return this.history[this.historyIndex(m)];
+    };
+    return moves.map((move) => ({ move, rank: rank(move) }))
+      .sort((a, b) => b.rank - a.rank).map(({ move }) => move);
+  }
+
+  recordCutoff(ply, m, depth) {
+    if (m.captured || m.promo) return;
+    const index = this.historyIndex(m);
+    this.history[index] = Math.min(500_000, this.history[index] + depth * depth);
     const k = this.killers[ply] || (this.killers[ply] = []);
     if (sameMove(k[0], m)) return;
     k[1] = k[0];
     k[0] = m;
   }
 
-  // Returns { score, pv }. `hint` is the previous iteration's line, tried first.
-  search(st, depth, alpha, beta, hint) {
+  // Returns { score, pv }. At the review root, try the played move with the
+  // full window first so its score is exact before pruning other moves.
+  search(st, depth, alpha, beta, hint, played) {
     this.tick();
     if (st.winner) return { score: terminalScore(st), pv: [] };
-    if (depth === 0) return { score: this.quiesce(st, alpha, beta, this.qDepth), pv: [] };
+    if (depth === 0) {
+      // A quiet first move can expose the king for an immediate capture on
+      // the second. Search all first moves before switching to captures.
+      if (sideAt(st.ply) !== sideAt(st.ply + 1)) {
+        return { score: this.quiesce(st, alpha, beta, this.qDepth), pv: [] };
+      }
+      depth = 1;
+    }
 
     const key = keyOf(st);
     const entry = this.tt.get(key);
-    if (entry && entry.depth >= depth && !hint) {
+    if (entry && entry.depth >= depth && !hint && !played) {
       const hit = entry.flag === EXACT ||
         (entry.flag === LOWER && entry.score >= beta) ||
         (entry.flag === UPPER && entry.score <= alpha);
       if (hit) return { score: entry.score, pv: entry.move ? [entry.move] : [] };
     }
 
+    // Captures first: most positions are settled by a capture, and then the
+    // quiet moves needn't be listed at all. The order is the same as sorting
+    // the full list, since every capture ranks above every quiet move; so this
+    // is only done when nothing quiet ranks higher: no played move or line to
+    // follow, and a remembered move (if any) that is itself a capture.
+    const ttMove = entry?.move;
+    const staged = !played && !hint && st.ply < MAX_PLIES && (!ttMove || ttMove.captured || ttMove.promo);
+    let moves = staged ? legalCaptures(st) : legalMoves(st);
+    // The game-over check skipped by `playMove`; exact here. (With captures
+    // there are legal moves, so it is only needed once the full list is made.)
+    const gameOver = () => {
+      if (moves.length && st.ply < MAX_PLIES) return null;
+      const settled = settle(st);
+      return settled.winner ? { score: terminalScore(settled), pv: [] } : null;
+    };
+    if (!staged) {
+      const over = gameOver();
+      if (over) return over;
+    }
+
     const alpha0 = alpha, beta0 = beta;
     const max = sideAt(st.ply) === 'w';
     let best = { score: max ? -Infinity : Infinity, pv: [] };
-    for (const m of this.order(legalMoves(st), hint?.[0], entry?.move, st.ply)) {
+    const immediateWin = max ? MATE - st.ply - 1 : -MATE + st.ply + 1;
+    let playedScore;
+    let first = true;
+    let tried = 0;
+    const side = sideAt(st.ply);
+    // Late move reductions: only where the mover hands over the turn, so a
+    // quiet move can't be setting up its own second move.
+    const mayReduce = this.reduce && depth >= 3 && !played && sideAt(st.ply + 1) !== side && !isInCheck(st.board, side);
+    const [k0, k1] = this.killers[st.ply] || [];
+    let done = false;
+    const tryMove = (m) => {
       const childHint = hint && sameMove(hint[0], m) ? hint.slice(1) : null;
-      const r = this.search(makeMove(st, m), depth - 1, alpha, beta, childHint);
+      const child = playMove(st, m);
+      tried++;
+      let r;
+      if (first) {
+        r = this.search(child, depth - 1, alpha, beta, childHint);
+        first = false;
+      } else {
+        // Principal variation search: the first move is usually best, so
+        // the rest only need to show they can't beat it (a null window
+        // around alpha or beta). One that might gets a full search.
+        const nullWindow = (d) => (max ? this.search(child, d, alpha, alpha + 1, childHint)
+          : this.search(child, d, beta - 1, beta, childHint));
+        const beats = () => (max ? r.score > alpha : r.score < beta);
+        // A late quiet move that gives no check is searched a ply shallower
+        // first, and in full only if it still looks better.
+        const reduced = mayReduce && tried > 3 && !m.captured && !m.promo && !sameMove(m, k0) && !sameMove(m, k1) &&
+          !isInCheck(child.board, other(side));
+        r = nullWindow(depth - (reduced ? 2 : 1));
+        if (reduced && beats()) r = nullWindow(depth - 1);
+        if (max ? r.score > alpha && r.score < beta : r.score < beta && r.score > alpha) {
+          r = this.search(child, depth - 1, alpha, beta, childHint);
+        }
+      }
+      if (sameMove(m, played)) playedScore = r.score;
       if (max ? r.score > best.score : r.score < best.score) best = { score: r.score, pv: [m, ...r.pv] };
       if (max) alpha = Math.max(alpha, best.score);
       else beta = Math.min(beta, best.score);
+      if (best.score === immediateWin) return true;
       if (alpha >= beta) {
-        this.addKiller(st.ply, m);
-        break;
+        this.recordCutoff(st.ply, m, depth);
+        return true;
       }
+      return false;
+    };
+    for (const m of this.order(st, moves, played || hint?.[0], ttMove)) if ((done = tryMove(m))) break;
+    if (staged && !done) {
+      // No capture settled it: now the quiet moves.
+      const captures = moves.length;
+      moves = legalMoves(st);
+      if (!captures) {
+        const over = gameOver();
+        if (over) return over;
+      }
+      const quiet = moves.filter((m) => !m.captured && !m.promo);
+      for (const m of this.order(st, quiet, null, ttMove)) if (tryMove(m)) break;
     }
 
-    if (this.tt.size > TT_MAX) this.tt.clear();
+    if (this.tt.size > TT_MAX) evictOldest(this.tt);
     const flag = best.score <= alpha0 ? UPPER : best.score >= beta0 ? LOWER : EXACT;
     this.tt.set(key, { depth, score: best.score, flag, move: best.pv[0] || null });
-    return best;
+    return played ? { ...best, playedScore } : best;
+  }
+}
+
+// A full cache drops its older half (a Map keeps insertion order), so the
+// newest work, most likely to be wanted again, stays.
+function evictOldest(tt) {
+  let n = tt.size / 2;
+  for (const key of tt.keys()) {
+    if (n-- <= 0) break;
+    tt.delete(key);
   }
 }
 
 // Iterative deepening up to `depth` plies, stopping early after `timeMs`.
-// Depth 1 always completes. Returns { score, move, pv, depth, nodes }.
-// `onDepth` is called after each completed depth.
-export function analyse(state, { depth = 4, timeMs = Infinity, onDepth } = {}) {
-  const searcher = new Searcher(Infinity);
+// Depth 1 always completes. Returns { score, move, pv, depth, nodes, timedOut }.
+// With a legal `played` move, also returns its score from the same iteration.
+// `onDepth` is called after each completed depth. `tt`: a position cache to
+// share between searches of related positions (a review of one game); its
+// keys include the ply, so it must only be shared at the same `qDepth`.
+// `enough(result)`: called after each completed depth; true stops there.
+// `nodes`: a work budget (positions searched) from depth 2 on; a depth cut
+// off by it, or by `timeMs`, is dropped. `timedOut`: the clock (not the
+// budget or `enough`) ended the search before `depth`.
+// `reduce`: late move reductions (deeper for the time, at a small risk of
+// missing a quiet move's point); review uses them, the bots don't.
+export function analyse(state, { depth = 4, timeMs = Infinity, nodes = Infinity, qDepth = Q_DEPTH, onDepth, enough, played, tt, reduce } = {}) {
+  const searcher = new Searcher(Infinity, qDepth, tt, reduce);
   const start = Date.now();
   let result = null;
   for (let d = 1; d <= depth; d++) {
-    if (d === 2) searcher.deadline = start + timeMs;
+    if (d === 2) {
+      searcher.deadline = start + timeMs;
+      searcher.nodeLimit = nodes;
+    }
     try {
-      const r = searcher.search(state, d, -Infinity, Infinity, result?.pv);
-      result = { score: r.score, move: r.pv[0] || null, pv: r.pv, depth: d, nodes: searcher.nodes };
+      const r = searcher.search(state, d, -Infinity, Infinity, result?.pv, played);
+      result = { ...r, move: r.pv[0] || null, depth: d, nodes: searcher.nodes };
       onDepth?.(result);
     } catch (e) {
       if (e !== TIMEOUT) throw e;
+      result.timedOut = searcher.nodes <= searcher.nodeLimit;
       break;
     }
-    if (isMateScore(result.score)) break; // a forced result won't change with depth
+    if (isMateScore(result.score) && (!played || isMateScore(result.playedScore))) break;
+    if (enough?.(result)) break;
   }
   return result;
 }

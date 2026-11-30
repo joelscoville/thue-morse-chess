@@ -135,30 +135,79 @@ const onBoard = (r, c) => r >= 0 && r < 8 && c >= 0 && c < 8;
 
 // ---------- Attacks ----------
 
+// The geometry is independent of the board. Search checks these same targets
+// repeatedly, so build the steps and sliding rays once.
+const squares = Array.from({ length: 64 }, (_, sq) => sq);
+const stepTargets = (sq, steps) => steps.flatMap(([dr, dc]) => {
+  const r = (sq >> 3) + dr, c = (sq & 7) + dc;
+  return onBoard(r, c) ? [r * 8 + c] : [];
+});
+const KNIGHT_TARGETS = squares.map((sq) => stepTargets(sq, KNIGHT_STEPS));
+const KING_TARGETS = squares.map((sq) => stepTargets(sq, KING_STEPS));
+const PAWN_SOURCES = {
+  w: squares.map((sq) => stepTargets(sq, [[1, -1], [1, 1]])),
+  b: squares.map((sq) => stepTargets(sq, [[-1, -1], [-1, 1]])),
+};
+const SLIDER_RAYS = squares.map((sq) => QUEEN_DIRS.map(([dr, dc]) => {
+  const ray = [];
+  for (let r = (sq >> 3) + dr, c = (sq & 7) + dc; onBoard(r, c); r += dr, c += dc) ray.push(r * 8 + c);
+  return ray;
+}));
+
 // Is `target` attacked by a piece of colour `by`?
 export function isAttacked(board, target, by) {
-  const r = target >> 3, c = target & 7;
-  // A white pawn attacks upwards, so it stands one row below its target.
-  const pawnRow = by === 'w' ? r + 1 : r - 1;
-  for (const dc of [-1, 1]) {
-    if (onBoard(pawnRow, c + dc) && board[pawnRow * 8 + c + dc] === by + 'p') return true;
-  }
-  for (const [dr, dc] of KNIGHT_STEPS) {
-    if (onBoard(r + dr, c + dc) && board[(r + dr) * 8 + c + dc] === by + 'n') return true;
-  }
-  for (const [dr, dc] of KING_STEPS) {
-    if (onBoard(r + dr, c + dc) && board[(r + dr) * 8 + c + dc] === by + 'k') return true;
-  }
-  for (const [dr, dc] of QUEEN_DIRS) {
-    const slider = dr === 0 || dc === 0 ? 'r' : 'b';
-    for (let nr = r + dr, nc = c + dc; onBoard(nr, nc); nr += dr, nc += dc) {
-      const p = board[nr * 8 + nc];
-      if (!p) continue;
-      if (p[0] === by && (p[1] === 'q' || p[1] === slider)) return true;
+  const pawn = by + 'p', knight = by + 'n', king = by + 'k';
+  const rook = by + 'r', bishop = by + 'b', queen = by + 'q';
+  for (const sq of PAWN_SOURCES[by][target]) if (board[sq] === pawn) return true;
+  for (const sq of KNIGHT_TARGETS[target]) if (board[sq] === knight) return true;
+  for (const sq of KING_TARGETS[target]) if (board[sq] === king) return true;
+  const rays = SLIDER_RAYS[target];
+  for (let i = 0; i < rays.length; i++) {
+    const slider = i < ROOK_DIRS.length ? rook : bishop;
+    for (const sq of rays[i]) {
+      const piece = board[sq];
+      if (!piece) continue;
+      if (piece === queen || piece === slider) return true;
       break;
     }
   }
   return false;
+}
+
+// Empty squares from which a drop would check the king. Used for king danger
+// and move ordering. Full move legality is still checked by the move generator.
+export function checkingDropTargets(board, king, by, type) {
+  if (king < 0) return [];
+  if (type === 'n') return KNIGHT_TARGETS[king].filter((sq) => !board[sq]);
+  if (type === 'p') return PAWN_SOURCES[by][king].filter((sq) => sq >= 8 && sq < 56 && !board[sq]);
+
+  const targets = [];
+  const start = type === 'b' ? ROOK_DIRS.length : 0;
+  const end = type === 'r' ? ROOK_DIRS.length : QUEEN_DIRS.length;
+  for (let i = start; i < end; i++) {
+    for (const sq of SLIDER_RAYS[king][i]) {
+      if (board[sq]) break;
+      targets.push(sq);
+    }
+  }
+  return targets;
+}
+
+// Pressure on the king's escape squares and the drop checks available against it.
+// Rough: squares are tested with the king still in place, so one behind it on
+// a rook or queen line doesn't count as attacked.
+export function kingPressure(board, king, by, hand) {
+  if (king < 0) return 0;
+  let pressure = 0;
+  for (const sq of KING_TARGETS[king]) {
+    if (!board[sq] || board[sq][0] === by) {
+      if (isAttacked(board, sq, by)) pressure += 12;
+    }
+  }
+  for (const type of HAND_TYPES) {
+    if (hand[type]) pressure += Math.min(3, checkingDropTargets(board, king, by, type).length) * 8;
+  }
+  return pressure;
 }
 
 export function kingSquare(board, side) {
@@ -170,8 +219,7 @@ export function isInCheck(board, side) {
   return k >= 0 && isAttacked(board, k, other(side));
 }
 
-function kingsTooClose(board) {
-  const w = kingSquare(board, 'w'), b = kingSquare(board, 'b');
+function kingsTooClose(w, b) {
   if (w < 0 || b < 0) return false;
   return Math.max(Math.abs((w >> 3) - (b >> 3)), Math.abs((w & 7) - (b & 7))) <= KING_GAP;
 }
@@ -288,7 +336,7 @@ export function initialState(setup = {}) {
 
 // After a move: if the side to move has no legal move, the game is over.
 // (Only whether there is one is checked here; the list is made when asked for.)
-function settle(state) {
+export function settle(state) {
   if (state.winner) return state;
   const side = sideAt(state.ply);
   if (!hasLegalMove(state)) {
@@ -310,7 +358,7 @@ function makeMoveObj(from, to, piece, captured = null) {
   return { from, to, piece, captured, capSq: to, promo: null, ep: false, double: false, castle: null, drop: null };
 }
 
-function pawnMoves(state, side, from, out) {
+function pawnMoves(state, side, from, out, tactical) {
   const { board, ep } = state;
   const piece = board[from];
   const r = from >> 3, c = from & 7;
@@ -326,7 +374,7 @@ function pawnMoves(state, side, from, out) {
   };
 
   const one = r1 * 8 + c;
-  if (!board[one]) {
+  if (!board[one] && (!tactical || r1 === 0 || r1 === 7)) {
     push(one, null, false);
     const two = one + dir * 8;
     // Horde: White's pawns on the first rank may move two squares as well.
@@ -348,17 +396,17 @@ function pawnMoves(state, side, from, out) {
   }
 }
 
-function stepMoves(board, side, from, steps, out) {
+function stepMoves(board, side, from, steps, out, tactical) {
   const r = from >> 3, c = from & 7;
   for (const [dr, dc] of steps) {
     if (!onBoard(r + dr, c + dc)) continue;
     const to = (r + dr) * 8 + c + dc;
-    if (board[to]?.[0] === side) continue;
+    if (board[to]?.[0] === side || (tactical && !board[to])) continue;
     out.push(makeMoveObj(from, to, board[from], board[to]));
   }
 }
 
-function slideMoves(board, side, from, dirs, out) {
+function slideMoves(board, side, from, dirs, out, tactical) {
   const r = from >> 3, c = from & 7;
   for (const [dr, dc] of dirs) {
     for (let nr = r + dr, nc = c + dc; onBoard(nr, nc); nr += dr, nc += dc) {
@@ -367,7 +415,7 @@ function slideMoves(board, side, from, dirs, out) {
         if (board[to][0] !== side) out.push(makeMoveObj(from, to, board[from], board[to]));
         break;
       }
-      out.push(makeMoveObj(from, to, board[from]));
+      if (!tactical) out.push(makeMoveObj(from, to, board[from]));
     }
   }
 }
@@ -430,26 +478,27 @@ function dropMoves(state, side, out) {
   }
 }
 
-// Every move by `side`, legal or not; drops (crazyhouse) unless `drops` is false.
-function pseudoMoves(state, side, drops = true) {
+function pieceMoves(state, side, from, out, tactical) {
   const { board } = state;
-  const out = [];
-  for (let from = 0; from < 64; from++) {
-    const piece = board[from];
-    if (!piece || piece[0] !== side || from === state.dropped) continue;
-    switch (piece[1]) {
-      case 'p': pawnMoves(state, side, from, out); break;
-      case 'n': stepMoves(board, side, from, KNIGHT_STEPS, out); break;
-      case 'b': slideMoves(board, side, from, BISHOP_DIRS, out); break;
-      case 'r': slideMoves(board, side, from, ROOK_DIRS, out); break;
-      case 'q': slideMoves(board, side, from, QUEEN_DIRS, out); break;
-      case 'k':
-        stepMoves(board, side, from, KING_STEPS, out);
-        castleMoves(state, side, from, out);
-        break;
-    }
+  const piece = board[from];
+  if (!piece || piece[0] !== side || from === state.dropped) return;
+  switch (piece[1]) {
+    case 'p': pawnMoves(state, side, from, out, tactical); break;
+    case 'n': stepMoves(board, side, from, KNIGHT_STEPS, out, tactical); break;
+    case 'b': slideMoves(board, side, from, BISHOP_DIRS, out, tactical); break;
+    case 'r': slideMoves(board, side, from, ROOK_DIRS, out, tactical); break;
+    case 'q': slideMoves(board, side, from, QUEEN_DIRS, out, tactical); break;
+    case 'k':
+      stepMoves(board, side, from, KING_STEPS, out, tactical);
+      if (!tactical) castleMoves(state, side, from, out);
+      break;
   }
-  if (drops && state.hands) dropMoves(state, side, out);
+}
+
+function pseudoMoves(state, side, tactical = false) {
+  const out = [];
+  for (let from = 0; from < 64; from++) pieceMoves(state, side, from, out, tactical);
+  if (!tactical && state.hands) dropMoves(state, side, out);
   return out;
 }
 
@@ -474,9 +523,10 @@ function legalityTest(state) {
   // move by a piece that isn't on a line with its king (nothing to uncover).
   // Only king moves change how close the kings are, so this holds while they
   // are apart (the first of two moves may have brought them too close).
-  const king = kingSquare(state.board, side);
-  const inCheck = king >= 0 && isAttacked(state.board, king, other(side));
-  const safe = !inCheck && !kingsTooClose(state.board);
+  const enemy = other(side);
+  const king = kingSquare(state.board, side), enemyKing = kingSquare(state.board, enemy);
+  const inCheck = king >= 0 && isAttacked(state.board, king, enemy);
+  const safe = !inCheck && !kingsTooClose(king, enemyKing);
   const inLine = (sq) => {
     const dr = (sq >> 3) - (king >> 3), dc = (sq & 7) - (king & 7);
     return dr === 0 || dc === 0 || Math.abs(dr) === Math.abs(dc);
@@ -486,8 +536,9 @@ function legalityTest(state) {
     if (safe && (m.drop || (m.piece[1] !== 'k' && !m.ep && !inLine(m.from)))) return true;
     // In check, a drop can only help by blocking, on a line from the king.
     if (inCheck && m.drop && !inLine(m.to)) return false;
-    const { board } = applyMove(state, m);
-    return !isInCheck(board, side) && !kingsTooClose(board);
+    const nextKing = m.piece[1] === 'k' ? (m.castle?.kingTo ?? m.to) : king;
+    if (kingsTooClose(nextKing, enemyKing)) return false;
+    return nextKing < 0 || !isAttacked(boardAfterMove(state, m), nextKing, enemy);
   };
 }
 
@@ -502,7 +553,12 @@ function hasLegalMove(state) {
   if (state.moves) return state.moves.length > 0;
   const legal = legalityTest(state);
   const side = sideAt(state.ply);
-  if (pseudoMoves(state, side, false).some(legal)) return true;
+  const candidates = [];
+  for (let from = 0; from < 64; from++) {
+    pieceMoves(state, side, from, candidates, false);
+    if (candidates.some(legal)) return true;
+    candidates.length = 0;
+  }
   if (!state.hands) return false;
   const drops = [];
   dropMoves(state, side, drops);
@@ -514,7 +570,7 @@ function hasLegalMove(state) {
 export function legalCaptures(state) {
   if (state.winner) return [];
   if (state.moves) return state.moves.filter((m) => m.captured || m.promo);
-  return pseudoMoves(state, sideAt(state.ply), false).filter((m) => m.captured || m.promo).filter(legalityTest(state));
+  return pseudoMoves(state, sideAt(state.ply), true).filter(legalityTest(state));
 }
 
 // The reason a move is refused and the board it would produce. A piece that
@@ -528,7 +584,7 @@ export function moveRefusal(state, from, to) {
   const { board } = applyMove(state, m);
   if (isInCheck(board, side)) return { reason: 'check', board };
   if (rulesOf(state).race) return { reason: 'gives-check', board };
-  if (kingsTooClose(board)) return { reason: 'kings', board };
+  if (kingsTooClose(kingSquare(board, 'w'), kingSquare(board, 'b'))) return { reason: 'kings', board };
   return null;
 }
 
@@ -560,8 +616,7 @@ function nextEp(ep, m, board) {
   return null;
 }
 
-function applyMove(state, m) {
-  const rules = rulesOf(state);
+function boardAfterMove(state, m) {
   const board = state.board.slice();
   const side = m.piece[0];
   if (m.castle) {
@@ -576,6 +631,13 @@ function applyMove(state, m) {
     if (m.ep) board[m.capSq] = null;
     board[m.to] = m.promo ? side + m.promo : m.piece;
   }
+  return board;
+}
+
+function applyMove(state, m) {
+  const rules = rulesOf(state);
+  const board = boardAfterMove(state, m);
+  const side = m.piece[0];
   const movesAgain = sideAt(state.ply + 1) === side;
 
   // Crazyhouse: the captured piece goes to the capturer's hand, as a pawn if
@@ -627,6 +689,12 @@ function applyMove(state, m) {
 
 export function makeMove(state, m) {
   return settle(applyMove(state, m));
+}
+
+// For the search: a move without the check above. The search lists the
+// moves of most positions anyway, so it calls `settle` itself where needed.
+export function playMove(state, m) {
+  return applyMove(state, m);
 }
 
 export function findMove(state, from, to) {

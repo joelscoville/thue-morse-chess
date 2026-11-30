@@ -79,6 +79,7 @@ function variantPicker(saved, onChange) {
     if (chosen.c960 && !still.matches) {
       reshuffler = setInterval(() => t.art.replaceChildren(variantPicture(chosen.variant, randomShuffle())), RESHUFFLE_MS);
     }
+    markOutOfView();
     if (notify) onChange?.();
   }
   const grid = scrollFades(h('div.tile-grid.scroll', {}, tiles.map((t) => t.el)));
@@ -117,8 +118,21 @@ function variantPicker(saved, onChange) {
   }
   function where() {
     count.textContent = `${currentIndex() + 1} / ${tiles.length}`;
+    markOutOfView();
+  }
+  // Whether the chosen tile is scrolled (mostly) out of the box: then the
+  // wide layout names it under the grid (style.css), which it otherwise
+  // leaves out as a repeat of the filled-in tile.
+  function markOutOfView() {
+    const t = tiles.find((x) => x.entry === chosen)?.el;
+    if (!t) return;
+    const x = t.offsetLeft + t.offsetWidth / 2 - grid.scrollLeft, y = t.offsetTop + t.offsetHeight / 2 - grid.scrollTop;
+    grid.classList.toggle('chosen-out', x < 0 || x > grid.clientWidth || y < 0 || y > grid.clientHeight);
   }
   grid.addEventListener('scroll', where, { passive: true });
+  // A resize can move the chosen tile out of (or into) the box without a scroll.
+  const resized = typeof ResizeObserver === 'function' ? new ResizeObserver(where) : null;
+  resized?.observe(grid);
 
   // A mouse can drag the row sideways (a finger already can).
   let drag = null, dragged = false;
@@ -158,6 +172,7 @@ function variantPicker(saved, onChange) {
     },
     stop() {
       clearInterval(reshuffler);
+      resized?.disconnect();
       window.removeEventListener('pointermove', onDragMove);
       window.removeEventListener('pointerup', onDragEnd);
       window.removeEventListener('pointercancel', onDragEnd);

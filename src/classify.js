@@ -1,9 +1,9 @@
 // Grading moves for game review, in the style of "best / inaccuracy / blunder".
 //
-// Each position gets an engine score. A move's cost is how much it lowered the
-// mover's winning chances: the score before it (assuming best play) against the
-// score after it. Winning chances come from a logistic curve, so dropping a
-// pawn matters more in a level game than when already a queen up.
+// A move's cost is how much it lowered the mover's winning chances relative to
+// the best move searched at the same depth. Winning chances come from a
+// logistic curve, so dropping a pawn matters more in a level game than when
+// already a queen up.
 
 import { VALUE, isMateScore, pliesToMate } from './search.js';
 import { sideAt, isAttacked, other, legalMoves } from './engine.js';
@@ -45,24 +45,28 @@ function attackedByPawn(board, sq, by) {
   return [-1, 1].some((dc) => pr >= 0 && pr < 8 && c + dc >= 0 && c + dc < 8 && board[pr * 8 + c + dc] === by + 'p');
 }
 
-// states[i] -> states[i+1] by move states[i+1].last. evals[i] = { score, best: [from, to] | null }.
+// evals[i] contains the best score and the score for states[i+1].last.
 // Returns one grade per move: { kind, loss } where loss is in winning-chance points (0..1).
 export function gradeMoves(states, evals) {
   const grades = [];
   for (let i = 0; i + 1 < states.length; i++) {
-    if (!evals[i] || !evals[i + 1]) break;
+    const evaluation = evals[i];
+    if (evaluation?.playedScore == null) break;
     const before = states[i], after = states[i + 1], m = after.last;
+    const onlyMove = legalMoves(before).length === 1;
+    if (evaluation.provisional && !onlyMove) {
+      grades.push(null);
+      continue;
+    }
     const mover = sideAt(before.ply);
     const pov = (score) => (mover === 'w' ? winChance(score) : 1 - winChance(score));
-    const chanceBefore = pov(evals[i].score);
-    const chanceAfter = pov(evals[i + 1].score);
+    const chanceBefore = pov(evaluation.score);
+    const chanceAfter = pov(evaluation.playedScore);
     const loss = Math.max(0, chanceBefore - chanceAfter);
-    const best = evals[i].best;
-    const isBest = !!best && best[0] === m.from && best[1] === m.to;
 
     let kind;
-    if (legalMoves(before).length === 1) kind = 'forced';
-    else if (isBest || loss < 0.01) kind = 'best';
+    if (onlyMove) kind = 'forced';
+    else if (loss < 0.01) kind = 'best';
     else if (loss < 0.03) kind = 'excellent';
     else if (loss < 0.07) kind = 'good';
     else if (loss < 0.12) kind = 'inaccuracy';
@@ -80,7 +84,7 @@ export function gradeMoves(states, evals) {
 // Accuracy per side, 0..100, from the average loss (same shape as the usual
 // chess-site formula, on winning-chance percentage points).
 export function accuracy(states, grades, side) {
-  const losses = grades.filter((_, i) => sideAt(states[i].ply) === side).map((g) => g.loss * 100);
+  const losses = grades.filter((g, i) => g && sideAt(states[i].ply) === side).map((g) => g.loss * 100);
   if (!losses.length) return null;
   const perMove = losses.map((l) => Math.max(0, Math.min(100, 103.1668 * Math.exp(-0.04354 * l) - 3.1669)));
   return Math.round(perMove.reduce((a, b) => a + b, 0) / perMove.length);

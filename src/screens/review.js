@@ -16,6 +16,11 @@ import { start as startJob } from '../jobs.js';
 import { describeGame } from './home.js';
 
 const AUTOPLAY_MS = 1000;
+// Bump when saved evaluations change shape or meaning; older ones are re-analysed.
+// Saves from before versioning have none, so the first version is 1.
+// 2: deeper searches with reductions (better grades than version 1).
+// 3: reviewed in passes, each evaluation saying which pass it came from.
+const REVIEW_VERSION = 3;
 
 export default function review(id) {
   const game = getGame(id);
@@ -36,7 +41,7 @@ export default function review(id) {
   // Squares to reach: the hill, or the 8th rank in racing kings.
   const goals = rules.hill ? new Set(HILL) : rules.race ? new Set([0, 1, 2, 3, 4, 5, 6, 7]) : null;
   const sans = states.slice(1).map((s, i) => san(states[i], s.last, s));
-  const evals = game.evals ? game.evals.slice() : [];
+  const evals = game.reviewVersion === REVIEW_VERSION ? (game.evals || []).slice() : [];
   let grades = gradeMoves(states, evals);
   let index = 0; // position shown: 0 = start, i = after move i
   let flipped = game.opponent === 'bot' && game.botSide === 'w';
@@ -103,13 +108,16 @@ export default function review(id) {
   // ---------- Analysis ----------
 
   function analyse() {
-    if (evals.length >= states.length) return;
-    job = startJob({ type: 'review', moves: game.moves, setup, from: evals.length }, (msg) => {
+    // The job carries on from what's saved: it finishes the first pass, then
+    // refines the moves that aren't settled (or ends at once if none are left).
+    job = startJob({ type: 'review', moves: game.moves, setup, evals }, (msg) => {
       if (msg.done) {
         job = null;
       } else {
-        evals[msg.index] = { score: msg.score, best: msg.best };
+        const { index: position, ...evaluation } = msg;
+        evals[position] = evaluation;
         game.evals = evals;
+        game.reviewVersion = REVIEW_VERSION;
         saveGame(game);
         grades = gradeMoves(states, evals);
       }
@@ -204,7 +212,7 @@ export default function review(id) {
     }
     const side = (c) => {
       const acc = accuracy(states, grades, c);
-      const count = (k) => grades.filter((g, i) => g.kind === k && sideAt(states[i].ply) === c).length;
+      const count = (k) => grades.filter((g, i) => g?.kind === k && sideAt(states[i].ply) === c).length;
       const marks = ['brilliant', 'blunder', 'mistake']
         .map((k) => [k, count(k)]).filter(([, n]) => n)
         .map(([k, n]) => h('span.tag', { dataset: { kind: k } }, n + ' ' + KINDS[k].label + (n > 1 && k !== 'brilliant' ? 's' : '')));
@@ -232,7 +240,7 @@ export default function review(id) {
       h('span.info-main', {}, `${index}. ${withoutPieceLetter(sans[index - 1])}`),
     ];
     if (grade) parts.push(h('span.tag', { dataset: { kind: grade.kind } }, KINDS[grade.kind].symbol + ' ' + KINDS[grade.kind].label));
-    else parts.push(h('span.info-sub', {}, 'analysing…'));
+    else if (job) parts.push(h('span.info-sub', {}, 'analysing…'));
     if (best) {
       const before = states[index - 1];
       const m = before.moves?.find((x) => x.from === best[0] && x.to === best[1]);

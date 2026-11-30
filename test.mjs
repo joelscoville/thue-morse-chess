@@ -3,7 +3,8 @@ import assert from 'node:assert';
 import * as TM from './src/engine.js';
 import * as Search from './src/search.js';
 import { san } from './src/notation.js';
-import { gradeMoves } from './src/classify.js';
+import { accuracy, gradeMoves } from './src/classify.js';
+import { reviewPosition, replies } from './src/jobs.js';
 import { formatClock, clockFor, clockLabel } from './src/clock.js';
 import { howItEnded, resultText } from './src/notation.js';
 
@@ -294,12 +295,10 @@ test('algebraic notation', () => {
 
 test('grading: a move that hangs the rook is a blunder, the winning move is best', () => {
   const grade = (start, from, to) => {
-    const states = [start, TM.makeMove(start, TM.findMove(start, sq(from), sq(to)))];
-    const evals = states.map((st) => {
-      const r = Search.analyse(st, { depth: 3 });
-      return { score: r.score, best: r.move ? [r.move.from, r.move.to] : null };
-    });
-    return gradeMoves(states, evals)[0].kind;
+    const played = findMove(start, from, to);
+    const after = TM.makeMove(start, played);
+    const evaluation = Search.analyse(start, { depth: 3, played });
+    return gradeMoves([start, after], [evaluation])[0].kind;
   };
   // Ply 5: White moves twice; Rc8+ then Rxe8 wins on the spot.
   const winning = TM.fromBoard(boardOf({ a1: 'wk', c1: 'wr', e8: 'bk', a7: 'bp' }), 5);
@@ -433,6 +432,161 @@ test('chess960 games replay from their number', () => {
   }
   const again = TM.replay(moves, setup);
   assert.deepStrictEqual(again[again.length - 1].board, s.board);
+});
+
+test('search sees a quiet setup for a king capture at the double-turn cutoff', () => {
+  const board = boardOf({ d1: 'wk', h5: 'wn', a8: 'bk', d8: 'br', d6: 'bn' });
+  const state = TM.fromBoard(board, 0, null, null, { variant: 'crazyhouse', hands: { w: { p: 1 } } });
+  const knightMove = TM.makeMove(state, findMove(state, 'h5', 'f6'));
+  const pawnDrop = TM.makeMove(state, TM.findMove(state, TM.dropFrom('p'), sq('d4')));
+  const openFile = (position) => TM.makeMove(position, findMove(position, 'd6', 'c8'));
+  assert.ok(findMove(openFile(knightMove), 'd8', 'd1'));
+  assert.ok(!findMove(openFile(pawnDrop), 'd8', 'd1'));
+
+  const result = Search.analyse(state, { depth: 1 });
+  const afterBest = TM.makeMove(state, result.move);
+  assert.ok(!Search.isMateScore(Search.analyse(afterBest, { depth: 1 }).score));
+});
+
+test('grading compares both moves from the same search', () => {
+  const board = boardOf({ d1: 'wk', h5: 'wn', a8: 'bk', d8: 'br', d6: 'bn' });
+  const state = TM.fromBoard(board, 0, null, null, { variant: 'crazyhouse', hands: { w: { p: 1 } } });
+  const pawnDrop = TM.findMove(state, TM.dropFrom('p'), sq('d4'));
+  const knightMove = findMove(state, 'h5', 'f6');
+  const dropEval = Search.analyse(state, { depth: 1, played: pawnDrop });
+  const knightEval = Search.analyse(state, { depth: 1, played: knightMove });
+  assert.strictEqual(dropEval.score, knightEval.score);
+  assert.ok(!Search.isMateScore(dropEval.playedScore));
+  assert.ok(Search.isMateScore(knightEval.playedScore) && knightEval.playedScore < 0);
+
+  const states = [state, TM.makeMove(state, pawnDrop)];
+  const grades = gradeMoves(states, [dropEval]);
+  assert.ok(grades[0].loss < 0.03);
+  assert.deepStrictEqual(gradeMoves(states, [dropEval, { score: knightEval.playedScore }]), grades);
+});
+
+test('Crazyhouse review finds the forced king capture in the bishop-drop position', () => {
+  const board = boardOf({
+    a8: 'br', b8: 'bk', c8: 'bb', d8: 'br', g8: 'bn', h8: 'bn',
+    b7: 'bp', c7: 'bp', d7: 'bp', f7: 'bp', g6: 'bp', a5: 'bp',
+    e4: 'bq', f3: 'wn', g3: 'wp',
+    a2: 'wp', b2: 'wp', c2: 'wr', d2: 'wq', e2: 'wp', g2: 'wp',
+    a1: 'wr', b1: 'wk', f1: 'wb',
+  });
+  const rights = { w: { q: sq('a1') }, b: { q: sq('a8'), k: sq('d8') } };
+  const state = TM.fromBoard(board, 27, rights, null, {
+    variant: 'crazyhouse', c960: true, hands: { w: { p: 3, b: 2 }, b: { p: 2, n: 1 } },
+  });
+  const played = TM.findMove(state, TM.dropFrom('b'), sq('f2'));
+  const review = Search.analyse(state, { depth: 2, qDepth: 3, played });
+  // B@d6 and Qd6 both win as fast; which one is found is up to move ordering.
+  assert.ok(Search.isMateScore(review.score));
+  assert.ok(!Search.isMateScore(review.playedScore));
+
+  // Check the mate without using the evaluator or quiescence search.
+  const after = TM.makeMove(state, review.move);
+  for (const reply of TM.legalMoves(after)) {
+    const white = TM.makeMove(after, reply);
+    assert.ok(TM.legalMoves(white).some((first) => {
+      const second = TM.makeMove(white, first);
+      return second.winner === 'w' || TM.legalCaptures(second).some((m) => m.captured?.[1] === 'k');
+    }), san(after, reply, white));
+  }
+});
+
+test('review leaves a shallow result ungraded and excludes it from accuracy', () => {
+  const state = TM.initialState({ variant: 'crazyhouse' });
+  const move = findMove(state, 'e2', 'e4');
+  const after = TM.makeMove(state, move);
+  const shallow = { score: 50, playedScore: -500, provisional: true };
+  const grades = gradeMoves([state, after], [shallow]);
+  assert.deepStrictEqual(grades, [null]);
+  assert.equal(accuracy([state, after], grades, 'w'), null);
+
+  const immediateWin = TM.fromBoard(boardOf({ a1: 'wk', e4: 'wq', e8: 'bk' }), 0);
+  const capture = findMove(immediateWin, 'e4', 'e8');
+  const evaluation = reviewPosition(immediateWin, capture);
+  assert.equal(evaluation.depth, 1);
+  assert.equal(evaluation.provisional, false);
+});
+
+test('a shared position cache and the null-window search keep fixed-depth scores', () => {
+  const moves = [[52, 36], [12, 28], [6, 21], [62, 45], [1, 18], [61, 34], [51, 43], [11, 27]];
+  const states = TM.replay(moves, { variant: 'crazyhouse' });
+  const tt = new Map();
+  states.slice(0, -1).forEach((state, i) => {
+    const played = states[i + 1].last;
+    const fresh = Search.analyse(state, { depth: 3, qDepth: 3, played });
+    const shared = Search.analyse(state, { depth: 3, qDepth: 3, played, tt });
+    assert.deepStrictEqual([shared.score, shared.playedScore], [fresh.score, fresh.playedScore], 'ply ' + i);
+  });
+});
+
+test('review with reductions still finds the forced win in the bishop-drop position', () => {
+  const board = boardOf({
+    a8: 'br', b8: 'bk', c8: 'bb', d8: 'br', g8: 'bn', h8: 'bn',
+    b7: 'bp', c7: 'bp', d7: 'bp', f7: 'bp', g6: 'bp', a5: 'bp',
+    e4: 'bq', f3: 'wn', g3: 'wp',
+    a2: 'wp', b2: 'wp', c2: 'wr', d2: 'wq', e2: 'wp', g2: 'wp',
+    a1: 'wr', b1: 'wk', f1: 'wb',
+  });
+  const rights = { w: { q: sq('a1') }, b: { q: sq('a8'), k: sq('d8') } };
+  const state = TM.fromBoard(board, 27, rights, null, {
+    variant: 'crazyhouse', c960: true, hands: { w: { p: 3, b: 2 }, b: { p: 2, n: 1 } },
+  });
+  const review = reviewPosition(state, TM.findMove(state, TM.dropFrom('b'), sq('f2')));
+  assert.ok(Search.isMateScore(review.score) && review.score > 0);
+});
+
+test('search: a stalemate at the end of a line is a draw, not the material', () => {
+  // Black's Kh8 leaves it with no legal move: stalemate, though White is a queen up.
+  const st = TM.fromBoard(boardOf({ a1: 'wk', f7: 'wq', g8: 'bk' }), 1);
+  const played = findMove(st, 'g8', 'h8');
+  assert.equal(TM.makeMove(st, played).reason, 'stalemate');
+  assert.equal(Search.analyse(st, { depth: 1, played }).playedScore, 0);
+});
+
+test('review: a pass cut short by the clock is tried again next time', () => {
+  const state = TM.initialState({ variant: 'crazyhouse' });
+  const e = reviewPosition(state, findMove(state, 'e2', 'e4'), { pass: 2, timeMs: 1 });
+  assert.equal(e.settled, false);
+  assert.equal(e.pass, 1);
+});
+
+test('review: the first pass covers every position in order', () => {
+  const moves = [[52, 36], [12, 28], [6, 21], [62, 45]];
+  // The main thread does the first pass only.
+  const out = [...replies({ type: 'review', moves, mainThread: true })];
+  assert.deepStrictEqual(out.map((r) => r.index ?? 'done'), [0, 1, 2, 3, 4, 'done']);
+  assert.ok(out.slice(0, -1).every((r) => r.pass === 0));
+  assert.equal(out[4].settled, true); // the final position has no move to grade
+});
+
+test('review: later passes refine only unsettled moves, the worst first', () => {
+  const moves = [[52, 36], [12, 28], [6, 21], [62, 45]];
+  const settled = { score: 0, playedScore: 0, best: null, depth: 9, provisional: false, settled: true, pass: 0 };
+  const open = { ...settled, settled: false };
+  const evals = [settled, { ...open }, settled, { ...open, playedScore: -900 }, settled];
+  // Index 3 (ply 3 is White's, in this turn order) reads as a blunder, so it
+  // is refined before index 1.
+  const first = replies({ type: 'review', moves, evals }).next().value;
+  assert.equal(first.index, 3);
+  assert.equal(first.pass, 1);
+  // Carrying on from where a worker stopped: nothing settled is redone.
+  const resumed = [...replies({ type: 'review', moves, evals: [settled, settled, settled, settled, settled] })];
+  assert.deepStrictEqual(resumed, [{ done: true }]);
+});
+
+test('capture-only generation agrees with the full generator across variants', () => {
+  for (const variant of Object.keys(TM.VARIANTS)) {
+    let position = TM.initialState({ variant, start: 918 });
+    for (let i = 0; i < 30 && !position.winner; i++) {
+      const captures = TM.legalCaptures(position);
+      const moves = TM.legalMoves(position);
+      assert.deepStrictEqual(captures, moves.filter((m) => m.captured || m.promo), variant + ' ply ' + i);
+      position = TM.makeMove(position, moves[(i * 17 + 7) % moves.length]);
+    }
+  }
 });
 
 test('crazyhouse: a capture goes to hand and can be dropped back in', () => {
