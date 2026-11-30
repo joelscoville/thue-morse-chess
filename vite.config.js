@@ -16,6 +16,9 @@ const BUILD = {
   engineDate: git('log -1 --format=%cI -- ' + ENGINE_FILES),
   date: git('log -1 --format=%cI'),
   dirty: git('status --porcelain') !== '',
+  // Only the deploy builds on GitHub Actions; anything else is a local build,
+  // whose commit may not be on GitHub.
+  local: process.env.GITHUB_ACTIONS !== 'true',
   built: new Date().toISOString(),
 };
 

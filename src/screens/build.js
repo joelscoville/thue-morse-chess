@@ -26,6 +26,7 @@ export default function build() {
     el: h('section.screen.build', {},
       topBar({ title: 'build', onBack: () => back() }),
       h('div.screen-body', {},
+        BUILD.local ? h('p', {}, h('strong', {}, 'local build'), ': its commit may not be on GitHub') : null,
         row('commit', link(BUILD.commit), BUILD.dirty ? ' + local changes' : '', ' · ', when(BUILD.date)),
         // The last commit that changed the engine: changes only when the engine does.
         row('engine', link(BUILD.engine), ' · ', when(BUILD.engineDate)),
