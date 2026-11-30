@@ -98,7 +98,8 @@ export class Board {
   //         arrows: [{from, to, kind}], order: Map(sq -> '1' | '2') numbering a double move,
   //         mirror: 'w' | 'b' (draw that side's pieces upside down), animate: boolean,
   //         secondSlide: { from, to } (the rook during castling),
-  //         hidden: Set(sq) squares in fog (drawn blank), goals: Set(sq) squares to reach }
+  //         hidden: Set(sq) squares in fog (drawn blank), goals: Set(sq) squares to reach,
+  //         hints: Set(sq) squares ringed to draw the eye (over any mark, move dot or capture ring) }
   update(view) {
     const before = this.view;
     this.view = view;
@@ -144,6 +145,7 @@ export class Board {
       cls.toggle('check', !!view.checks?.has(sq));
       cls.toggle('fog', fogged);
       cls.toggle('goal', !!view.goals?.has(sq));
+      cls.toggle('hint', !!view.hints?.has(sq));
       cell.el.dataset.mark = view.marks?.get(sq) || '';
 
       const order = view.order?.get(sq);

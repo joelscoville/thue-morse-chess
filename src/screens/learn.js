@@ -351,16 +351,20 @@ function puzzleScene(stage, caption, say, lesson, onDone) {
       }
     }
     const marks = new Map(zone);
+    const hints = new Set();
     if (!busy && !solved) {
-      for (const name of p.hint(s, first)) if (!hidden?.has(square(name))) marks.set(square(name), 'hint');
+      for (const name of p.hint(s, first)) if (!hidden?.has(square(name))) hints.add(square(name));
     }
     const checks = fog ? null : new Set(['w', 'b'].filter((side) => isInCheck(s.board, side)).map((side) => s.board.indexOf(side + 'k')));
-    if (refusedSquare !== null && !hidden?.has(refusedSquare)) marks.set(refusedSquare, 'refused');
+    if (refusedSquare !== null && !hidden?.has(refusedSquare)) {
+      marks.set(refusedSquare, 'refused');
+      hints.delete(refusedSquare); // the ✕ shows there instead
+    }
     const castle = s.last?.castle;
     if (castle) marks.set(castle.rookTo, 'landed');
     const last = s.last && { from: s.last.from, to: castle?.kingTo ?? s.last.to };
     const secondSlide = castle && { from: castle.rookFrom, to: castle.rookTo };
-    board.update({ pieces: s.board, selected, targets, marks, checks, hidden, goals, last, secondSlide,
+    board.update({ pieces: s.board, selected, targets, marks, hints, checks, hidden, goals, last, secondSlide,
       arrows: [...(p.arrows?.(s) || []), ...arrows], coords: true, animate: true });
     pocket?.update(s, selected, mine);
     const now = s.ply - first.ply + (p.turnOffset || 0);

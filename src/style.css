@@ -1034,7 +1034,7 @@ h1[tabindex="-1"]:focus { outline: none; } /* focused only as a starting point *
 .strip.mini .turn.now .turn-chip { box-shadow: 0 0 0 3px var(--paper), 0 0 0 6px var(--accent); }
 
 /* The piece to move (or the one to watch): a pulsing ring. */
-.sq[data-mark="hint"]::after {
+.sq.hint::after {
   content: '';
   position: absolute;
   inset: 6%;
@@ -1048,6 +1048,10 @@ h1[tabindex="-1"]:focus { outline: none; } /* focused only as a starting point *
   animation: hint 1.2s ease-in-out infinite;
 }
 @keyframes hint { 50% { transform: scale(0.88); opacity: 0.75; } }
+/* A ringed square you can move to keeps its move dot, inside the ring. */
+.sq.hint.target::after {
+  background: radial-gradient(circle closest-side, color-mix(in srgb, var(--side-b) 55%, transparent) 0 32%, transparent 33%) border-box;
+}
 
 
 /* Sixteen turns, grouped by who moves: a gap wherever the turn passes, so a
