@@ -185,7 +185,7 @@ export default function setup(_id, draft) {
 
   const variant = variantPicker(saved, () => refresh());
   const variantName = h('strong', { id: 'selected-variant' });
-  const guide = h('button.btn', { type: 'button', 'aria-describedby': 'selected-variant', onclick: openGuide }, 'show me how to play');
+  const guide = h('button.btn', { type: 'button', 'aria-describedby': 'selected-variant', onclick: openGuide }, 'how to play');
 
   const opponent = choice('opponent', [['bot', 'the bot'], ['friend', 'a friend']], saved.opponent, refresh);
   const you = choice('you play', [['w', 'white'], ['b', 'black'], ['random', 'random']], saved.you);

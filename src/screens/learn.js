@@ -443,7 +443,7 @@ function puzzleScene(stage, caption, say, lesson, onDone) {
     function finish() {
       if (verdict.done) {
         solved = true;
-        say.textContent = verdict.done;
+        say.textContent = verdict.done === true ? '' : verdict.done; // true: solved, nothing to add
         again.hidden = false;
         render();
         reveal();

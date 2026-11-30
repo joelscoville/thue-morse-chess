@@ -151,7 +151,7 @@ const EXERCISES = {
         you: 'w', turns: ['you'],
         intro: 'you have 36 pawns. move one.',
         hint: () => [],
-        check: () => ({ done: 'only the front pawns can move at first.' }),
+        check: () => ({ done: true }), // the crowded board says why only the front pawns move
       },
     },
     {

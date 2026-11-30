@@ -325,6 +325,10 @@ h1[tabindex="-1"]:focus { outline: none; } /* focused only as a starting point *
 
 .setup-group { display: flex; flex-direction: column; gap: 24px; }
 .variant-guide { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+/* The chosen tile is filled in: naming it again under the grid only repeats
+   it, unless the box is scrolled so that tile is out of view (setup.js). The
+   guide button still reads the name out. */
+.setup .setup-variant:not(:has(.chosen-out)) #selected-variant { display: none; }
 
 .choices { margin: 0; padding: 0; border: 0; min-width: 0; }
 .choices legend { padding: 0; margin-bottom: 8px; font-size: 17px; font-weight: 500; }
@@ -685,6 +689,9 @@ h1[tabindex="-1"]:focus { outline: none; } /* focused only as a starting point *
   gap: 2px;
 }
 .turn-caption { margin: 2px 0 0; font-size: 18px; font-weight: 600; }
+/* A tap on the other side's piece: the caption saying whose move it is pulses. */
+.turn-caption.nudge { animation: nudge 0.5s ease; }
+@keyframes nudge { 30% { transform: scale(1.12); } }
 .turn-note { margin: 0; font-size: 16px; color: var(--ink); text-align: center; }
 
 /* A row of turns, now first, grouped by run: a side's two moves in a row sit
@@ -854,6 +861,15 @@ h1[tabindex="-1"]:focus { outline: none; } /* focused only as a starting point *
 .acc-name { font-weight: 600; }
 .acc-value { font-size: 22px; font-weight: 600; }
 .acc-value small { font-size: 14px; font-weight: 400; color: var(--muted); }
+/* "accuracy" fits beside the name and score only in a wide box; a phone's
+   half-width box says "acc." rather than wrapping the word under the score. */
+.acc { container-type: inline-size; }
+.acc-value { white-space: nowrap; }
+.acc-short { display: none; }
+@container (max-width: 180px) {
+  .acc-long { display: none; }
+  .acc-short { display: inline; }
+}
 .acc-tags { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 4px; min-height: 0; }
 
 .tag {
@@ -1303,10 +1319,6 @@ h1[tabindex="-1"]:focus { outline: none; } /* focused only as a starting point *
   .setup .tile-grid .tile { flex: none; }
   .setup .tile-nav { display: none; }
   .setup .tile-name { font-size: 17px; }
-  /* The chosen tile is filled in: naming it again under the grid only
-     repeats it, unless the box is scrolled so that tile is out of view
-     (setup.js). The guide button still reads the name out. */
-  .setup .setup-variant:not(:has(.chosen-out)) #selected-variant { display: none; }
 
   /* Lessons: the scene on the left, words and buttons beside it. */
   .screen.learn {
@@ -1346,7 +1358,6 @@ h1[tabindex="-1"]:focus { outline: none; } /* focused only as a starting point *
   .review .review-table { flex: 1 1 0; min-height: 0; container-type: size; }
   .review-table .board-row, .review.drops .review-table .board-row { width: min(100cqw, calc(100cqh + 28px)); }
   .review .move-scroll { flex: 0 0 70px; }
-  .review .info-sub.hint { display: none; }
   .review .acc-value { font-size: 19px; }
   .tool { min-height: 52px; }
   .move-scroll { height: 70px; }
@@ -1418,7 +1429,6 @@ h1[tabindex="-1"]:focus { outline: none; } /* focused only as a starting point *
   .review-table .board-row, .review.drops .review-table .board-row { width: min(100cqw, calc(100cqh + 28px)); }
   .review .side { grid-column: 2; grid-row: 2; display: flex; flex-direction: column; min-height: 0; }
   .review .move-scroll { flex: 1 1 auto; min-height: 0; }
-  .review .info-sub.hint { display: none; }
 
   .home { flex-direction: row; align-items: center; justify-content: center; gap: 40px; padding-top: 12px; }
   .home .hero, .home .menu { margin: auto 0; }
@@ -1454,3 +1464,7 @@ h1[tabindex="-1"]:focus { outline: none; } /* focused only as a starting point *
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* The hidden #/build page (developers only). */
+.screen.build .screen-body { gap: 4px; }
+.screen.build p { margin: 0; }
