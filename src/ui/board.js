@@ -97,6 +97,7 @@ export class Board {
   //         checks: Set(sq), marks: Map(sq -> class), badge: {sq, kind, symbol},
   //         arrows: [{from, to, kind}], order: Map(sq -> '1' | '2') numbering a double move,
   //         mirror: 'w' | 'b' (draw that side's pieces upside down), animate: boolean,
+  //         secondSlide: { from, to } (the rook during castling),
   //         hidden: Set(sq) squares in fog (drawn blank), goals: Set(sq) squares to reach }
   update(view) {
     const before = this.view;
@@ -159,7 +160,10 @@ export class Board {
     this.drawOverlay();
 
     const moved = view.last && (!before.last || before.last.from !== view.last.from || before.last.to !== view.last.to);
-    if (view.animate && moved && before.flipped === view.flipped) this.slide(view.last.from, view.last.to);
+    if (view.animate && moved && before.flipped === view.flipped) {
+      this.slide(view.last.from, view.last.to);
+      if (view.secondSlide) this.slide(view.secondSlide.from, view.secondSlide.to);
+    }
   }
 
   // Draw the piece that just arrived at `to` starting from `from`, then let it

@@ -15,14 +15,15 @@ export function defineRoutes(table, mountPoint) {
   Object.assign(routes, table);
   root = mountPoint;
   window.addEventListener('popstate', render);
-  history.replaceState({ depth: 0 }, '', location.hash || '#/');
+  history.replaceState({ depth: 0, ...history.state }, '', location.hash || '#/');
   render();
 }
 
 const depth = () => history.state?.depth || 0;
 
-export function go(path, { replace = false } = {}) {
+export function go(path, { replace = false, fromState } = {}) {
   const url = '#/' + path;
+  if (fromState !== undefined) history.replaceState({ ...history.state, screen: fromState }, '');
   if (replace) history.replaceState({ depth: depth() }, '', url);
   else history.pushState({ depth: depth() + 1 }, '', url);
   render();
@@ -47,7 +48,7 @@ function render() {
   previous?.leave?.();
   let next;
   try {
-    next = screen(arg ? decodeURIComponent(arg) : undefined);
+    next = screen(arg ? decodeURIComponent(arg) : undefined, history.state?.screen);
   } catch (err) {
     // A screen that can't be shown (say, a saved game that no longer loads)
     // gets a way home, not a blank page.
@@ -58,13 +59,10 @@ function render() {
   current = next;
   root.replaceChildren(next.el);
   next.enter?.();
-  // After moving between screens, start keyboard and screen-reader users at
-  // the new screen's heading (the button they pressed is gone).
+  // Focus the heading on arrival, or restore a control on return.
   if (previous) {
     const heading = next.el.querySelector('h1');
-    if (heading) {
-      heading.tabIndex = -1;
-      heading.focus({ preventScroll: true });
-    }
+    if (heading) heading.tabIndex = -1;
+    (next.focus || heading)?.focus({ preventScroll: true });
   }
 }

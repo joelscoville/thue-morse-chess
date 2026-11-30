@@ -21,8 +21,8 @@ import { turnStrip } from '../ui/strip.js';
 import { go, back } from '../router.js';
 import { getGame, saveGame, getPrefs, setPrefs } from '../store.js';
 import {
-  replay, makeMove, findMove, legalMoves, sideAt, runPosition, isInCheck, kingSquare,
-  illegalReason, other, squareName, withPly, rulesOf, visibleSquares, HILL, HAND_TYPES,
+  replay, makeMove, findMove, findInputMove, legalMoves, sideAt, runPosition, isInCheck, kingSquare, isAttacked,
+  moveRefusal, other, squareName, withPly, rulesOf, visibleSquares, HILL, HAND_TYPES,
   dropFrom, isDrop, DROP,
 } from '../engine.js';
 import { san, PIECE_NAMES, SIDE_NAMES, howItEnded, withoutPieceLetter, gameSetup } from '../notation.js';
@@ -153,14 +153,6 @@ export default function play(id) {
     return s.board[sq]?.[0] === sideAt(s.ply);
   }
 
-  // A move from a tap or drag: as given, or in Chess960 the king's step to
-  // its castling square (castling is the king onto its rook there, but the
-  // step reads naturally too when it isn't an ordinary king move).
-  function moveFor(s, from, to) {
-    return findMove(s, from, to) ||
-      (s.c960 && legalMoves(s).find((m) => m.castle && m.from === from && m.castle.kingTo === to)) || null;
-  }
-
   function tap(sq, { dragStart } = {}) {
     if (viewing !== null) return showPosition(null); // a tap on an old position goes back to the game
     if (isOver() || curtain) return;
@@ -170,7 +162,7 @@ export default function play(id) {
     const mover = sideAt(s.ply);
 
     if (selected !== null && !dragStart) {
-      const m = moveFor(s, selected, sq);
+      const m = findInputMove(s, selected, sq);
       if (m) return playMove(m);
       if (!isDrop(selected) && explain(selected, sq)) return;
     }
@@ -182,6 +174,11 @@ export default function play(id) {
       else {
         selected = null;
         say(sq === s.dropped ? 'a piece dropped this turn can move next turn' : 'that ' + PIECE_NAMES[piece[1]] + ' has no legal move');
+        // Pinned (or held by the kings rule): show what holds it.
+        for (let to = 0; sq !== s.dropped && to < 64; to++) {
+          const refusal = moveRefusal(s, sq, to);
+          if (refusal?.board) { showRefusal(refusal, sq); break; }
+        }
       }
     } else if (piece && selected === null) {
       say(vsBot ? 'you play ' + SIDE_NAMES[human] : SIDE_NAMES[mover] + ' to move');
@@ -216,7 +213,7 @@ export default function play(id) {
       selected = null;
       return render();
     }
-    const m = moveFor(current(), from, to);
+    const m = findInputMove(current(), from, to);
     if (m) return playMove(m);
     if (!isDrop(from)) explain(from, to);
     selected = isDrop(from) ? null : from;
@@ -273,7 +270,7 @@ export default function play(id) {
     if (!premove || isOver() || isBotTurn()) return false;
     const { from, to } = premove;
     premove = null;
-    const m = moveFor(current(), from, to);
+    const m = findInputMove(current(), from, to);
     if (m) {
       playMove(m);
       return true;
@@ -283,19 +280,57 @@ export default function play(id) {
     return false;
   }
 
-  // Say why a move was refused, when it is one of this variant's rules.
+  // Say why a move was refused, when it is one of this variant's rules, and
+  // show it on the board for a moment.
   function explain(from, to) {
-    const reason = illegalReason(current(), from, to);
+    const refusal = moveRefusal(current(), from, to);
+    const reason = refusal?.reason;
     if (reason === 'check') say('that leaves your king in check');
     else if (reason === 'kings') say('kings must end a turn with two squares between them');
     else if (reason === 'gives-check') say('no checks in racing kings');
     else if (reason === 'dropped') say('a piece dropped this turn can move next turn');
+    if (refusal?.board) showRefusal(refusal, to);
     return !!reason;
+  }
+
+  // The refused move on the board: a square marked (where it would go, or the
+  // piece held in place), and either the red zone around the other king (too
+  // close) or arrows from whatever would attack the king (check). Gone after
+  // a moment, or at the next move.
+  let flash = null;
+  let flashTimer = 0;
+  function showRefusal({ reason, board: after }, markAt) {
+    const mover = sideAt(current().ply);
+    const marks = new Map();
+    const arrows = [];
+    if (reason === 'kings') {
+      const k = kingSquare(after, other(mover));
+      for (let i = 0; i < 64; i++) {
+        if (i !== k && Math.max(Math.abs((i >> 3) - (k >> 3)), Math.abs((i & 7) - (k & 7))) <= 2) marks.set(i, 'zone');
+      }
+    } else {
+      const victim = reason === 'check' ? mover : other(mover);
+      const by = other(victim);
+      const k = kingSquare(after, victim);
+      for (let sq = 0; sq < 64; sq++) {
+        if (after[sq]?.[0] !== by) continue;
+        // That piece alone: the attacker's other pieces still block, as pawns of the victim's.
+        const alone = after.map((p, i) => (p?.[0] === by && i !== sq ? victim + 'p' : p));
+        if (isAttacked(alone, k, by)) arrows.push({ from: sq, to: k, kind: 'bad' });
+      }
+    }
+    marks.set(markAt, 'refused');
+    flash = { marks, arrows };
+    clearTimeout(flashTimer);
+    flashTimer = setTimeout(() => { flash = null; render(); }, 1800);
+    render();
   }
 
   // ---------- Game flow ----------
 
   function playMove(m) {
+    flash = null;
+    clearTimeout(flashTimer);
     stopClock();
     if (isOver()) return; // out of time before this move
     if (game.clock) game.times[sideAt(current().ply)] += game.clock.inc;
@@ -491,8 +526,9 @@ export default function play(id) {
         if (m.castle && s.c960 && m.castle.kingTo !== m.from && !targets.has(m.castle.kingTo)) targets.set(m.castle.kingTo, 'move');
       }
     }
-    const marks = live && premove && !isDrop(premove.from) ? new Map([[premove.from, 'premove'], [premove.to, 'premove']])
+    let marks = live && premove && !isDrop(premove.from) ? new Map([[premove.from, 'premove'], [premove.to, 'premove']])
       : live && premove ? new Map([[premove.to, 'premove']]) : null;
+    if (live && flash) marks = new Map([...(marks || []), ...flash.marks]);
     const checks = new Set();
     if (!s.winner && !hidden) { // in fog, check is not shown: it would give away what attacks
       for (const side of ['w', 'b']) if (isInCheck(s.board, side)) checks.add(kingSquare(s.board, side));
@@ -507,7 +543,7 @@ export default function play(id) {
     if (live) turnToMover(animate);
     board.update({
       pieces: seenBoard, flipped, coords, last, prev: first, order, selected: live ? selected : null, targets, checks, marks, animate,
-      mirror: view === 'mirror' ? topSide() : null, hidden, goals,
+      mirror: view === 'mirror' ? topSide() : null, hidden, goals, arrows: live && flash ? flash.arrows : [],
     });
     topPlayer.classList.toggle('upside-down', view === 'mirror');
     table.classList.toggle('mirror', view === 'mirror');
@@ -518,13 +554,13 @@ export default function play(id) {
     const names = vsBot ? { [human]: 'you', [game.botSide]: 'bot' } : null;
     if (!live) {
       // The turns as they stood then, and the way back.
-      strip.replaceChildren(turnStrip(s.ply, 6, names),
+      strip.replaceChildren(turnStrip(s.ply, 6, names, { last: !!s.race }),
         h('div.viewing-row', {},
           h('span.turn-caption', {}, at === 0 ? 'start position' : `after move ${at} of ${states.length - 1}`),
           h('button.btn.back-to-game', { type: 'button', onclick: () => showPosition(null) }, 'back to game')));
     } else {
       // Behind the fog of war curtain, the curtain itself says whose move it is.
-      strip.replaceChildren(...(isOver() || view === 'mirror' ? [] : [turnStrip(s.ply, 6, names), ...(curtain ? [] : turnCaption(s))]));
+      strip.replaceChildren(...(isOver() || view === 'mirror' ? [] : [turnStrip(s.ply, 6, names, { last: !!s.race }), ...(curtain ? [] : turnCaption(s))]));
     }
     renderPlayer(topPlayer, flipped ? 'w' : 'b');
     renderPlayer(bottomPlayer, flipped ? 'b' : 'w');
@@ -590,7 +626,8 @@ export default function play(id) {
     const who = vsBot
       ? mover === human ? 'your move' : thinking ? 'bot is thinking…' : 'bot to move'
       : SIDE_NAMES[mover] + ' to move';
-    const lines = [h('p.turn-caption', {}, who + (run === 1 ? ' · 1st of 2' : run === 2 ? ' · 2nd of 2' : ''))];
+    // (Racing kings' reply is the last move, double or not.)
+    const lines = [h('p.turn-caption', {}, who + (s.race ? ' · last move' : run === 1 ? ' · 1st of 2' : run === 2 ? ' · 2nd of 2' : ''))];
     if (s.race) {
       // Racing kings: the other side got to the 8th rank and this is the reply.
       const text = vsBot
@@ -669,7 +706,7 @@ export default function play(id) {
     el.replaceChildren(...(mirror ? [h('div.player-top', {}, parts)] : parts));
     const clock = game.clock ? (clockEls[side] = h('span.clock', { 'aria-label': nameOf(side) + ' time left' })) : '';
     // Face to face, a second row: this player's own turn strip, and the clock.
-    if (mirror) el.append(h('div.player-row', {}, isOver() && viewing === null ? h('span') : turnStrip(shown.ply, 6), clock));
+    if (mirror) el.append(h('div.player-row', {}, isOver() && viewing === null ? h('span') : turnStrip(shown.ply, 6, null, { last: !!shown.race }), clock));
     else if (clock) el.append(clock);
   }
 
@@ -830,6 +867,7 @@ export default function play(id) {
       document.removeEventListener('visibilitychange', onVisibility);
       board.cancelDrag();
       stopClock(); // resumes when you come back
+      clearTimeout(flashTimer);
       cancelTurn();
       stopBot(); // resumes when you come back
     },

@@ -517,21 +517,23 @@ export function legalCaptures(state) {
   return pseudoMoves(state, sideAt(state.ply), false).filter((m) => m.captured || m.promo).filter(legalityTest(state));
 }
 
-// Why a move the piece could make is not allowed: 'check' (your king would be
-// left in check), 'kings' (the kings would end too close), 'gives-check'
-// (racing kings), 'dropped' (crazyhouse: the piece was dropped this turn), or
-// null when the move is legal or isn't a move for that piece at all.
-export function illegalReason(state, from, to) {
+// The reason a move is refused and the board it would produce. A piece that
+// cannot move on the turn it was dropped has no resulting board.
+export function moveRefusal(state, from, to) {
   if (state.winner || findMove(state, from, to)) return null;
   const side = sideAt(state.ply);
-  if (from === state.dropped) return 'dropped';
+  if (from === state.dropped) return { reason: 'dropped', board: null };
   const m = pseudoMoves(state, side).find((x) => x.from === from && x.to === to);
   if (!m) return null;
   const { board } = applyMove(state, m);
-  if (rulesOf(state).race) return isInCheck(board, side) ? 'check' : 'gives-check';
-  if (isInCheck(board, side)) return 'check';
-  if (kingsTooClose(board)) return 'kings';
+  if (isInCheck(board, side)) return { reason: 'check', board };
+  if (rulesOf(state).race) return { reason: 'gives-check', board };
+  if (kingsTooClose(board)) return { reason: 'kings', board };
   return null;
+}
+
+export function illegalReason(state, from, to) {
+  return moveRefusal(state, from, to)?.reason ?? null;
 }
 
 // ---------- Making moves ----------
@@ -629,6 +631,13 @@ export function makeMove(state, m) {
 
 export function findMove(state, from, to) {
   return legalMoves(state).find((m) => m.from === from && m.to === to) || null;
+}
+
+// A board tap can also target the king's Chess960 landing square. An ordinary
+// king move takes priority when the two moves share that square.
+export function findInputMove(state, from, to) {
+  return findMove(state, from, to) ||
+    (state.c960 && legalMoves(state).find((m) => m.castle && m.from === from && m.castle.kingTo === to)) || null;
 }
 
 // Rebuild the states of a game from its moves, given as [from, to] pairs.

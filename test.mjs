@@ -248,6 +248,16 @@ test('move limit draws the game', () => {
   assert.strictEqual(after.winner, 'draw');
 });
 
+test('refused en passant exposes the attack on the resulting board', () => {
+  const b = boardOf({ h5: 'wk', g5: 'wp', f5: 'bp', a5: 'br', b8: 'bk' });
+  const s = TM.fromBoard(b, 3, null, { sq: sq('f6'), pawn: sq('f5'), side: 'b' });
+  const refusal = TM.moveRefusal(s, sq('g5'), sq('f6'));
+  assert.equal(refusal?.reason, 'check');
+  assert.equal(refusal.board[sq('f5')], null, 'the hypothetical capture removes the black pawn');
+  assert.ok(TM.isInCheck(refusal.board, 'w'), 'the rook has a clear line to the king');
+  assert.equal(s.board[sq('f5')], 'bp', 'the live board is intact');
+});
+
 test('illegal moves explain themselves', () => {
   // Ply 0 is a single White move. The white king may not step into the rook's file,
   // nor end next to the black king's zone.
@@ -399,6 +409,16 @@ test('chess960 castling: the king moves onto its rook, they land on g/f or c/d',
   // Not through check: a black rook on e8 covers e1, which the king crosses.
   const through = TM.fromBoard(boardOf({ f1: 'wk', b1: 'wr', e8: 'br', a8: 'bk' }), 0, { w: { q: sq('b1') } }, null, { c960: true });
   assert.ok(!at(through, 'f1', 'b1'));
+});
+
+test('chess960 input accepts a landing square and prefers a regular king step', () => {
+  const rights = { w: { k: sq('h1') } };
+  const fromD1 = TM.fromBoard(boardOf({ d1: 'wk', h1: 'wr', a8: 'bk' }), 0, rights, null, { c960: true });
+  assert.equal(TM.findMove(fromD1, sq('d1'), sq('g1')), null);
+  assert.equal(TM.findInputMove(fromD1, sq('d1'), sq('g1')).castle.kingTo, sq('g1'));
+  const fromF1 = TM.fromBoard(boardOf({ f1: 'wk', h1: 'wr', a8: 'bk' }), 0, rights, null, { c960: true });
+  assert.equal(TM.findInputMove(fromF1, sq('f1'), sq('g1')).castle, null);
+  assert.equal(TM.findInputMove(fromF1, sq('f1'), sq('h1')).castle.kingTo, sq('g1'));
 });
 
 test('chess960 games replay from their number', () => {
