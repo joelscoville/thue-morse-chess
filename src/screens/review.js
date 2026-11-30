@@ -20,7 +20,7 @@ const AUTOPLAY_MS = 1000;
 // Saves from before versioning have none, so the first version is 1.
 // 2: deeper searches with reductions (better grades than version 1).
 // 3: reviewed in passes, each evaluation saying which pass it came from.
-const REVIEW_VERSION = 3;
+export const REVIEW_VERSION = 3;
 
 export default function review(id) {
   const game = getGame(id);
@@ -218,7 +218,7 @@ export default function review(id) {
         .map(([k, n]) => h('span.tag', { dataset: { kind: k } }, n + ' ' + KINDS[k].label + (n > 1 && k !== 'brilliant' ? 's' : '')));
       return h('div.acc', {}, sideMark(c),
         h('span.acc-name', {}, playerName(c)),
-        h('span.acc-value', {}, acc == null ? '–' : acc + '%', h('small', {}, ' accuracy')),
+        h('span.acc-value', {}, acc == null ? '–' : acc + '%', h('small', { 'aria-label': 'accuracy' }, ' ', h('span.acc-long', {}, 'accuracy'), h('span.acc-short', {}, 'acc.'))),
         h('span.acc-tags', {}, marks));
     };
     summary.replaceChildren(head, h('div.acc-row', {}, side('w'), side('b')));
@@ -231,8 +231,7 @@ export default function review(id) {
 
   function drawInfo(s, grade, best) {
     if (index === 0) {
-      info.replaceChildren(h('span.info-main', {}, 'start position'),
-        h('span.info-sub.hint', {}, 'tap a move or press ▶ to step through'));
+      info.replaceChildren(h('span.info-main', {}, 'start position'));
       return;
     }
     const parts = [

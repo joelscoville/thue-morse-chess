@@ -71,6 +71,7 @@ export default function play(id) {
   let turnTimer = 0;
   let tookBack = false; // just after a take back, the bot's last moves are not news
   let premove = null; // { from, to }: your move, queued while the bot plays
+  let nudge = false; // pulse the turn caption on the next draw (the other side's piece was tapped)
   let viewing = null; // index into states of an earlier position on show, or null for the game
   let curtain = fogPair && !game.result; // the board is covered until the player to move taps
   let coords = getPrefs().coords;
@@ -181,7 +182,8 @@ export default function play(id) {
         }
       }
     } else if (piece && selected === null) {
-      say(vsBot ? 'you play ' + SIDE_NAMES[human] : SIDE_NAMES[mover] + ' to move');
+      if (vsBot) say('you play ' + SIDE_NAMES[human]);
+      else nudge = true; // the caption already says whose move it is: draw the eye to it
     } else {
       selected = null;
     }
@@ -578,7 +580,7 @@ export default function play(id) {
     const started = states.length > 1;
     curtainEl.replaceChildren(
       h('p.curtain-head', {}, mover + ' to move'),
-      h('p.curtain-sub', {}, started ? 'pass the device to ' + mover + '. the board stays hidden until they tap.' : 'each player sees only what their pieces see. hand the device over between turns.'),
+      h('p.curtain-sub', {}, started ? 'pass the device to ' + mover + '.' : 'each player sees only what their pieces see. hand the device over between turns.'),
       h('button.btn.primary', { type: 'button', onclick: reveal }, 'show ' + mover + '’s board'));
   }
 
@@ -618,8 +620,8 @@ export default function play(id) {
     render();
   }
 
-  // Whose move it is, in words (and which of two moves), then one note: what
-  // the bot just did, the queued premove, or the hint that premoves exist.
+  // Whose move it is, in words (and which of two moves), then one note: that
+  // the bot moved unseen (fog), the queued premove, or the hint that premoves exist.
   function turnCaption(s) {
     const mover = sideAt(s.ply);
     const run = runPosition(s.ply);
@@ -627,7 +629,8 @@ export default function play(id) {
       ? mover === human ? 'your move' : thinking ? 'bot is thinking…' : 'bot to move'
       : SIDE_NAMES[mover] + ' to move';
     // (Racing kings' reply is the last move, double or not.)
-    const lines = [h('p.turn-caption', {}, who + (s.race ? ' · last move' : run === 1 ? ' · 1st of 2' : run === 2 ? ' · 2nd of 2' : ''))];
+    const lines = [h(nudge ? 'p.turn-caption.nudge' : 'p.turn-caption', {}, who + (s.race ? ' · last move' : run === 1 ? ' · 1st of 2' : run === 2 ? ' · 2nd of 2' : ''))];
+    nudge = false;
     if (s.race) {
       // Racing kings: the other side got to the 8th rank and this is the reply.
       const text = vsBot
@@ -637,11 +640,10 @@ export default function play(id) {
     }
     if (!vsBot) return lines;
     if (mover === human) {
-      // What the bot just did, in words, so a double move doesn't go unnoticed.
-      // In fog of war only how many: the moves themselves are out of sight.
-      const botMoves = tookBack ? [] : states.slice(-2).filter((st) => st.last?.piece[0] === game.botSide).map((st) => inWords(st.last));
-      if (botMoves.length && rules.fog) lines.push(h('p.turn-note', {}, botMoves.length > 1 ? 'the bot moved twice' : 'the bot moved'));
-      else if (botMoves.length) lines.push(h('p.turn-note', {}, 'bot: ' + botMoves.join(', then ')));
+      // The board numbers the bot's moves; in fog of war they can be out of
+      // sight, so say how many.
+      const botMoves = tookBack ? 0 : states.slice(-2).filter((st) => st.last?.piece[0] === game.botSide).length;
+      if (botMoves && rules.fog) lines.push(h('p.turn-note', {}, botMoves > 1 ? 'the bot moved twice' : 'the bot moved'));
     } else if (premove) {
       const m = isDrop(premove.from)
         ? { piece: human + HAND_TYPES[premove.from - DROP], to: premove.to, drop: true }
@@ -799,7 +801,6 @@ export default function play(id) {
       foot.replaceChildren(
         h('div.view-sheet', { role: 'dialog', 'aria-label': 'board view' },
           picker.el,
-          h('p.note', {}, VIEWS.find(([v]) => v === view)[2]),
           h('button.btn.wide', { type: 'button', onclick: () => { choosingView = false; render(); } }, 'done')),
         toolbar());
       return;
