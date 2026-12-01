@@ -10,6 +10,7 @@
 import {
   legalMoves, makeMove, sideAt, isInCheck, rulesOf, kingSquare, HILL, HAND_TYPES, other,
   visibleSquares, fromBoard, findMove, legalCaptures, checkingDropTargets, kingPressure, playMove, settle, MAX_PLIES,
+  attackMap, KING_TARGETS,
 } from './engine.js';
 
 // Knights are rated above bishops: with double moves a knight's forks and
@@ -51,6 +52,18 @@ const PST = {
 // the nearest centre square. Racing kings: by how far up the board it is.
 const HILL_BONUS = [400, 160, 60, 15, 0, 0, 0, 0];
 const RACE_BONUS = [0, 0, 60, 140, 240, 380, 560, 800]; // index: ranks climbed, 0..7
+// Racing kings is decided by which king gets to the 8th rank first, so the
+// race itself is scored: each king's fewest steps there through squares the
+// other side doesn't attack (a king may never stand in check), played out in
+// the turn order. Material counts for less: pieces matter by what they block.
+const RACE_WIN = 200; // the side the race favours, before the margin
+const RACE_MARGIN = 100; // per ply it arrives ahead, up to RACE_MARGIN_CAP
+const RACE_MARGIN_CAP = 6;
+// A race that ends far off isn't decided yet: its score counts in full only
+// when the first king is this few plies from arriving, fading out beyond.
+const RACE_HORIZON = 10;
+const RACE_MATERIAL = 1; // material's weight in racing kings
+const RACE_BLOCKED = 3; // extra steps assumed when no safe path is open now
 const hillDistance = (k) => Math.min(...HILL.map((h) => Math.max(Math.abs((h >> 3) - (k >> 3)), Math.abs((h & 7) - (k & 7)))));
 
 export function evaluate(state) {
@@ -65,6 +78,7 @@ export function evaluate(state) {
     const table = rules.race || (t === 'k' && !kingTable) ? 0 : PST[t][p[0] === 'w' ? i : (7 - (i >> 3)) * 8 + (i & 7)]; // mirror for Black
     score += (p[0] === 'w' ? 1 : -1) * (VALUE[t] + table);
   });
+  if (rules.race) score = score * RACE_MATERIAL + raceScore(state);
   if (state.hands) {
     for (const t of HAND_TYPES) score += (state.hands.w[t] - state.hands.b[t]) * VALUE[t];
   }
@@ -81,6 +95,54 @@ export function evaluate(state) {
     if (rules.race) score += sign * RACE_BONUS[7 - (k >> 3)];
   }
   return score;
+}
+
+// Racing kings: the fewest king steps from `k` to the 8th rank through squares
+// `enemy` doesn't attack, or the rank distance plus RACE_BLOCKED if none is open.
+function raceSteps(board, k, enemy) {
+  const rank = k >> 3;
+  if (rank === 0) return 0;
+  const own = board[k];
+  board[k] = null; // the king itself doesn't block the attacks on where it goes
+  const attacked = attackMap(board, enemy);
+  board[k] = own;
+  const seen = new Uint8Array(64);
+  seen[k] = 1;
+  let layer = [k];
+  for (let steps = 1; layer.length && steps <= rank + RACE_BLOCKED; steps++) {
+    const next = [];
+    for (const sq of layer) {
+      for (const to of KING_TARGETS[sq]) {
+        if (seen[to]) continue;
+        seen[to] = 1;
+        if (board[to]?.[0] === own[0] || attacked[to]) continue;
+        if (to >> 3 === 0) return steps;
+        next.push(to);
+      }
+    }
+    layer = next;
+  }
+  return rank + RACE_BLOCKED;
+}
+
+// The ply of `side`'s `steps`-th move from `ply` on (ply - 1: already there).
+function arrival(ply, side, steps) {
+  if (steps === 0) return ply - 1;
+  for (let p = ply, n = 0; ; p++) if (sideAt(p) === side && ++n === steps) return p;
+}
+
+// The race, scored for the side it favours. Getting there on the first move
+// of an aligned pair leaves the other side that pair's move to draw.
+function raceScore(state) {
+  const w = kingSquare(state.board, 'w'), b = kingSquare(state.board, 'b');
+  if (w < 0 || b < 0) return 0;
+  const aw = arrival(state.ply, 'w', raceSteps(state.board, w, 'b'));
+  const ab = arrival(state.ply, 'b', raceSteps(state.board, b, 'w'));
+  const first = Math.min(aw, ab), second = Math.max(aw, ab);
+  if (first % 2 === 0 && second === first + 1) return 0; // a race draw
+  const soon = RACE_HORIZON ? Math.max(0, Math.min(1, (2 * RACE_HORIZON - (first - state.ply)) / RACE_HORIZON)) : 1;
+  const lead = soon * (RACE_WIN + RACE_MARGIN * Math.min(second - first, RACE_MARGIN_CAP));
+  return aw < ab ? lead : -lead;
 }
 
 // Faster wins score higher: MATE minus the ply the game ended on.

@@ -21,6 +21,11 @@ const AUTOPLAY_MS = 1000;
 // 2: deeper searches with reductions (better grades than version 1).
 // 3: reviewed in passes, each evaluation saying which pass it came from.
 export const REVIEW_VERSION = 3;
+// Saved evaluations are also redone whenever the engine changes (a fingerprint
+// of its files, put in by the build), so nobody has to remember to bump the version.
+/* global __BUILD__ */
+const ENGINE = (typeof __BUILD__ === 'object' && __BUILD__.engineHash) || 'unbuilt';
+const REVIEWED_WITH = REVIEW_VERSION + ':' + ENGINE;
 
 export default function review(id) {
   const game = getGame(id);
@@ -41,7 +46,7 @@ export default function review(id) {
   // Squares to reach: the hill, or the 8th rank in racing kings.
   const goals = rules.hill ? new Set(HILL) : rules.race ? new Set([0, 1, 2, 3, 4, 5, 6, 7]) : null;
   const sans = states.slice(1).map((s, i) => san(states[i], s.last, s));
-  const evals = game.reviewVersion === REVIEW_VERSION ? (game.evals || []).slice() : [];
+  const evals = game.reviewedWith === REVIEWED_WITH ? (game.evals || []).slice() : [];
   let grades = gradeMoves(states, evals);
   let index = 0; // position shown: 0 = start, i = after move i
   let flipped = game.opponent === 'bot' && game.botSide === 'w';
@@ -117,7 +122,8 @@ export default function review(id) {
         const { index: position, ...evaluation } = msg;
         evals[position] = evaluation;
         game.evals = evals;
-        game.reviewVersion = REVIEW_VERSION;
+        game.reviewedWith = REVIEWED_WITH;
+        delete game.reviewVersion;
         saveGame(game);
         grades = gradeMoves(states, evals);
       }

@@ -1,7 +1,7 @@
 // Engine work that runs off the main thread: the bot's move and game review.
 // Each job gets its own worker, so cancelling a job just ends its worker.
 
-import { replay, rulesOf, upcomingRuns, makeMove, legalMoves } from './engine.js';
+import { replay, rulesOf, upcomingRuns, makeMove, legalMoves, sideAt } from './engine.js';
 import { gradeMoves } from './classify.js';
 import { chooseMove, chooseFogMove, analyse, isMateScore } from './search.js';
 
@@ -71,6 +71,51 @@ export function reviewPosition(state, played, { pass = PASSES.length - 1, beyond
   };
 }
 
+// Neighbouring positions checked against each other: a move's score is the
+// score of the position it leads to. That position was searched on its own,
+// and if deeper than this move's search saw it (that search reached it one
+// ply short of its own depth) its score is the better one. `reach`: how deep
+// a score has been seen, counting what later positions passed back. Merely as
+// deep isn't enough: tested against Fairy-Stockfish, that version made king
+// of the hill and crazyhouse grades worse.
+// Going from the end back, it replaces the move's score. When the move was
+// also the engine's first choice the position's score follows, so a lost race
+// found later shows up earlier along the line; but if that made the move
+// worse, another move may now be the best one, so the position is marked
+// `recheck` and searched again (a real mistake must not hide behind "best").
+// A real mistake stops the chain: its position keeps the better move's score.
+// Each correction starts again from the position's own search (`own`, kept on
+// the first one), so a later, deeper look can move a score either way.
+// Returns the indices changed.
+export function reconcile(states, evals) {
+  const changed = [];
+  for (let i = states.length - 2; i >= 0; i--) {
+    const e = evals[i], f = evals[i + 1];
+    if (!e || !f || e.provisional || f.provisional) continue;
+    const reach = f.reach ?? f.depth;
+    const own = e.own ?? { score: e.score, playedScore: e.playedScore };
+    // Not deeper (any more: a correction further on may have been undone):
+    // the position's own search stands.
+    const deeper = reach >= e.depth;
+    const m = states[i + 1].last;
+    const first = e.best && e.best[0] === m.from && e.best[1] === m.to;
+    const white = sideAt(states[i].ply) === 'w';
+    const score = !deeper ? own.score : first ? f.score : (white ? Math.max : Math.min)(own.score, f.score);
+    // `reach` grows only when the position's own score now comes from the deeper search.
+    const next = { ...e, own, playedScore: deeper ? f.score : own.playedScore, score, reach: deeper && score === f.score && score !== own.score ? Math.max(e.depth, reach + 1) : e.depth };
+    if (next.reach === e.depth) delete next.reach; // unset means its own depth
+    delete next.recheck;
+    if (deeper && first && (white ? f.score < own.score : f.score > own.score)) next.recheck = true;
+    if (next.score === e.score && next.playedScore === e.playedScore && (next.reach ?? e.depth) === (e.reach ?? e.depth) && next.recheck === e.recheck) continue;
+    // A changed grade, or a position to recheck, is searched again by the next pass.
+    const kind = (x) => gradeMoves([states[i], states[i + 1]], [x])[0]?.kind;
+    if (next.recheck || kind(next) !== kind(e)) next.settled = false;
+    evals[i] = next;
+    changed.push(i);
+  }
+  return changed;
+}
+
 // Which moves to refine first: ungraded ones, then the worst graded (a wrong
 // blunder label is the costliest mistake a review can make).
 const URGENCY = { blunder: 1, mistake: 2, inaccuracy: 3 };
@@ -106,7 +151,21 @@ export function* replies(job) {
         evals[i] = before && before.depth > now.depth ? { ...before, pass: now.pass } : now;
         yield { index: i, ...evals[i] };
       }
+      // Only after a pass that searched something: nothing else is new.
+      if (todo.length) for (const i of reconcile(states, evals).reverse()) yield { index: i, ...evals[i] };
     }
+    // After the last pass nothing would search the positions to recheck: do
+    // it here, once, at that pass's depth, and check the neighbours again.
+    // (What that check flags in turn waits for the next time the review opens.)
+    const recheck = states.map((_, i) => i).filter((i) => evals[i]?.recheck);
+    for (const i of recheck) {
+      const before = evals[i];
+      const now = reviewPosition(states[i], states[i + 1]?.last, { pass: passes - 1, beyond: before.depth, timeMs, tt });
+      // As in the passes, a deeper earlier search stands.
+      evals[i] = before.depth > now.depth ? { ...before, recheck: undefined } : now;
+      yield { index: i, ...evals[i] };
+    }
+    if (recheck.length) for (const i of reconcile(states, evals).reverse()) yield { index: i, ...evals[i] };
     yield { done: true };
   }
 }

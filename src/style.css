@@ -325,6 +325,7 @@ h1[tabindex="-1"]:focus { outline: none; } /* focused only as a starting point *
 
 .setup-group { display: flex; flex-direction: column; gap: 24px; }
 .variant-guide { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.variant-guide .btn { margin-left: auto; } /* stays on the right when the name beside it is hidden */
 /* The chosen tile is filled in: naming it again under the grid only repeats
    it, unless the box is scrolled so that tile is out of view (setup.js). The
    guide button still reads the name out. */
@@ -857,7 +858,7 @@ h1[tabindex="-1"]:focus { outline: none; } /* focused only as a starting point *
 .progress span { display: block; height: 100%; background: var(--ink); transition: width 200ms; }
 
 .acc-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-.acc { display: grid; grid-template-columns: auto 1fr auto; align-items: center; column-gap: 8px; row-gap: 2px; }
+.acc { display: grid; grid-template-columns: auto 1fr auto; align-items: center; align-content: start; column-gap: 8px; row-gap: 2px; }
 .acc-name { font-weight: 600; }
 .acc-value { font-size: 22px; font-weight: 600; }
 .acc-value small { font-size: 14px; font-weight: 400; color: var(--muted); }

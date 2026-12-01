@@ -4,7 +4,7 @@ import * as TM from './src/engine.js';
 import * as Search from './src/search.js';
 import { san } from './src/notation.js';
 import { accuracy, gradeMoves } from './src/classify.js';
-import { reviewPosition, replies } from './src/jobs.js';
+import { reviewPosition, replies, reconcile } from './src/jobs.js';
 import { formatClock, clockFor, clockLabel } from './src/clock.js';
 import { howItEnded, resultText } from './src/notation.js';
 
@@ -557,9 +557,65 @@ test('review: the first pass covers every position in order', () => {
   const moves = [[52, 36], [12, 28], [6, 21], [62, 45]];
   // The main thread does the first pass only.
   const out = [...replies({ type: 'review', moves, mainThread: true })];
-  assert.deepStrictEqual(out.map((r) => r.index ?? 'done'), [0, 1, 2, 3, 4, 'done']);
+  // Then any corrections from checking neighbours against each other.
+  assert.deepStrictEqual(out.slice(0, 5).map((r) => r.index), [0, 1, 2, 3, 4]);
+  assert.deepStrictEqual(out.at(-1), { done: true });
   assert.ok(out.slice(0, -1).every((r) => r.pass === 0));
   assert.equal(out[4].settled, true); // the final position has no move to grade
+});
+
+test('review: a later position corrects the move that led to it, back along the line', () => {
+  const moves = [[52, 36], [12, 28], [6, 21], [62, 45]];
+  const states = TM.replay(moves);
+  const at = (i, score, playedScore, first, depth = 6) => ({
+    score, playedScore, best: first ? [states[i + 1].last.from, states[i + 1].last.to] : [0, 1], depth, provisional: false, settled: true, pass: 2,
+  });
+  const won = Search.MATE - 20; // White wins
+  // In this turn order White moves at plies 0 and 3, Black at 1 and 2.
+  // Positions 3 and 2: the engine's own first choices. Position 4 (searched as
+  // deep) finds White's win, and it passes back through 3 and 2. Position 1's
+  // move (Black's) wasn't the first choice: it keeps its better move's score,
+  // and its move's score drops, so it now reads as a blunder (and is searched again).
+  const evals = [at(0, 40, 40, true), at(1, 40, 40, false), at(2, 40, 40, true), at(3, 40, 40, true), { score: won, playedScore: null, best: null, depth: 6, provisional: false, settled: true, pass: 2 }];
+  const changed = reconcile(states, evals);
+  assert.deepStrictEqual(changed, [3, 2, 1]);
+  assert.equal(evals[3].score, won);
+  assert.equal(evals[2].score, won);
+  assert.equal(evals[1].playedScore, won);
+  assert.equal(evals[1].score, 40);
+  assert.equal(evals[1].settled, false);
+  assert.equal(gradeMoves(states, evals)[1].kind, 'blunder');
+  // Black's first choice at position 2 got worse for Black: another move may
+  // be better now, so it is searched again rather than trusted as "best".
+  assert.equal(evals[2].recheck, true);
+  assert.equal(evals[3].recheck, undefined); // White's first choice got better
+  // Position 1 kept its own score, so how deep that score was seen didn't change.
+  assert.equal(evals[1].reach ?? evals[1].depth, 6);
+  assert.equal(evals[2].reach, 8);
+  assert.equal(evals[0].playedScore, 40); // position 1's own score didn't change
+  // A second, deeper look at position 4 moves the scores back: every
+  // correction starts from each position's own search, not the last correction.
+  evals[4] = { ...evals[4], score: 40, depth: 8 };
+  reconcile(states, evals);
+  assert.equal(evals[3].score, 40);
+  assert.equal(evals[1].playedScore, 40);
+  assert.equal(evals[1].score, 40);
+  assert.equal(gradeMoves(states, evals)[1].kind, 'best');
+  assert.equal(evals[2].recheck, undefined);
+  // A correction that is undone further on is undone here too, even where this
+  // position was searched deeper than the position after it now reaches.
+  const lines = [at(0, 40, 40, true), at(1, 40, 40, false), { ...at(2, 40, 40, true), depth: 8 }, at(3, 40, 40, true), { ...evals[4], score: won, depth: 9 }];
+  reconcile(states, lines);
+  assert.equal(lines[2].score, won);
+  lines[4] = { ...lines[4], score: 40, depth: 6 };
+  reconcile(states, lines);
+  assert.equal(lines[3].score, 40);
+  assert.equal(lines[2].score, 40);
+  assert.equal(lines[1].playedScore, 40);
+  // A shallower later search doesn't overrule a deeper one.
+  const shallow = [at(0, 30, 30, true), { ...evals[4], score: won, depth: 2 }];
+  shallow[0].depth = 9;
+  assert.deepStrictEqual(reconcile(states.slice(0, 2), shallow), []);
 });
 
 test('review: later passes refine only unsettled moves, the worst first', () => {
@@ -575,6 +631,37 @@ test('review: later passes refine only unsettled moves, the worst first', () => 
   // Carrying on from where a worker stopped: nothing settled is redone.
   const resumed = [...replies({ type: 'review', moves, evals: [settled, settled, settled, settled, settled] })];
   assert.deepStrictEqual(resumed, [{ done: true }]);
+});
+
+test('the attacked-squares map agrees with asking square by square', () => {
+  for (const variant of Object.keys(TM.VARIANTS)) {
+    let position = TM.initialState({ variant, start: 918 });
+    for (let i = 0; i < 40 && !position.winner; i++) {
+      for (const by of ['w', 'b']) {
+        const map = TM.attackMap(position.board, by);
+        for (let s = 0; s < 64; s++) assert.equal(!!map[s], TM.isAttacked(position.board, s, by), `${variant} ply ${i} ${by} ${TM.squareName(s)}`);
+      }
+      const moves = TM.legalMoves(position);
+      position = TM.makeMove(position, moves[(i * 13 + 5) % moves.length]);
+    }
+  }
+});
+
+test('review: a position marked for a recheck is searched again after the last pass', () => {
+  const moves = [[52, 36], [12, 28], [6, 21], [62, 45]];
+  const done = { score: 0, playedScore: 0, best: null, depth: 9, provisional: false, settled: true, pass: 0 };
+  // The main thread's last pass is its first; position 1 waits for a recheck.
+  const evals = [done, { ...done, settled: false, recheck: true, depth: 1 }, done, done, done];
+  const out = [...replies({ type: 'review', moves, evals, mainThread: true })];
+  assert.equal(out[0].index, 1);
+  assert.equal(out[0].recheck, undefined);
+  assert.ok(out[0].depth > 1);
+  // A deeper earlier result stands: only the flag goes.
+  const deep = [done, { ...done, settled: false, recheck: true, depth: 30 }, done, done, done];
+  const kept = [...replies({ type: 'review', moves, evals: deep, mainThread: true })];
+  assert.equal(kept[0].index, 1);
+  assert.equal(kept[0].depth, 30);
+  assert.equal(kept[0].recheck, undefined);
 });
 
 test('capture-only generation agrees with the full generator across variants', () => {

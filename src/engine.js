@@ -91,7 +91,15 @@ export function popcount(n) {
   return count;
 }
 
+// For testing only: with alternating turns (W B W B ...) the rules become
+// normal chess and its variants, so the engine and review can be checked
+// against standard engines such as Fairy-Stockfish (the kings-apart rule,
+// which only exists because of double moves, is off too). The app never sets it.
+let alternate = false;
+export function setAlternatingTurns(on) { alternate = !!on; }
+
 export function sideAt(ply) {
+  if (alternate) return ply % 2 === 0 ? 'w' : 'b';
   return popcount(ply) % 2 === 0 ? 'w' : 'b';
 }
 
@@ -143,7 +151,7 @@ const stepTargets = (sq, steps) => steps.flatMap(([dr, dc]) => {
   return onBoard(r, c) ? [r * 8 + c] : [];
 });
 const KNIGHT_TARGETS = squares.map((sq) => stepTargets(sq, KNIGHT_STEPS));
-const KING_TARGETS = squares.map((sq) => stepTargets(sq, KING_STEPS));
+export const KING_TARGETS = squares.map((sq) => stepTargets(sq, KING_STEPS));
 const PAWN_SOURCES = {
   w: squares.map((sq) => stepTargets(sq, [[1, -1], [1, 1]])),
   b: squares.map((sq) => stepTargets(sq, [[-1, -1], [-1, 1]])),
@@ -172,6 +180,29 @@ export function isAttacked(board, target, by) {
     }
   }
   return false;
+}
+
+// Every square a piece of colour `by` attacks, as 1s in a 64-entry array:
+// one walk over that side's pieces, for when many squares are asked about.
+export function attackMap(board, by) {
+  const map = new Uint8Array(64);
+  for (let sq = 0; sq < 64; sq++) {
+    const p = board[sq];
+    if (!p || p[0] !== by) continue;
+    const t = p[1];
+    if (t === 'p') {
+      const r = (sq >> 3) + (by === 'w' ? -1 : 1), c = sq & 7;
+      if (r >= 0 && r < 8) { if (c > 0) map[r * 8 + c - 1] = 1; if (c < 7) map[r * 8 + c + 1] = 1; }
+    } else if (t === 'n') for (const to of KNIGHT_TARGETS[sq]) map[to] = 1;
+    else if (t === 'k') for (const to of KING_TARGETS[sq]) map[to] = 1;
+    else {
+      const rays = SLIDER_RAYS[sq];
+      for (let i = t === 'b' ? ROOK_DIRS.length : 0; i < (t === 'r' ? ROOK_DIRS.length : rays.length); i++) {
+        for (const to of rays[i]) { map[to] = 1; if (board[to]) break; }
+      }
+    }
+  }
+  return map;
 }
 
 // Empty squares from which a drop would check the king. Used for king danger
@@ -221,7 +252,7 @@ export function isInCheck(board, side) {
 
 function kingsTooClose(w, b) {
   if (w < 0 || b < 0) return false;
-  return Math.max(Math.abs((w >> 3) - (b >> 3)), Math.abs((w & 7) - (b & 7))) <= KING_GAP;
+  return Math.max(Math.abs((w >> 3) - (b >> 3)), Math.abs((w & 7) - (b & 7))) <= (alternate ? 1 : KING_GAP); // alternating turns: only normal chess's adjacency rule
 }
 
 // ---------- States ----------
