@@ -848,6 +848,36 @@ test('racing kings: on the first move of a pair, the other side may reply and dr
   assert.strictEqual(TM.makeMove(there, at(there, 'a7', 'b7')).winner, 'w');
 });
 
+test('passed pawns: one the king cannot catch counts nearly as a queen', () => {
+  const pawnRace = (bk) => Search.evaluate(TM.fromBoard(boardOf({ a5: 'wp', h1: 'wk', [bk]: 'bk' }), 0));
+  // White's pawn needs plies 0, 3 and 5. A king on d8 gets to a8 on ply 4; on e8 it is a ply short.
+  assert.ok(pawnRace('e8') - pawnRace('d8') > 400, `${pawnRace('e8')} vs ${pawnRace('d8')}`);
+  // A piece that can stop it: only the plain passed-pawn bonus.
+  const knight = Search.evaluate(TM.fromBoard(boardOf({ a5: 'wp', h1: 'wk', e8: 'bk', h7: 'bn' }), 0));
+  // (The difference is the knight's 380 and the 600 unstoppable bonus it takes away.)
+  assert.ok(pawnRace('e8') - knight > 380 + 400);
+  // A king that gets to a square on the way first: c4-b5-a6 takes it on ply 2, with Black's double move.
+  assert.ok(pawnRace('e8') - pawnRace('c4') > 400, `${pawnRace('e8')} vs ${pawnRace('c4')}`);
+  // Just double-stepped past a pawn that can take it en passant: not unstoppable.
+  const s = TM.fromBoard(boardOf({ a2: 'wp', d1: 'wk', h8: 'bk', b4: 'bp' }), 0);
+  const ep = TM.makeMove(s, findMove(s, 'a2', 'a4'));
+  assert.ok(ep.ep, 'the double step allows en passant');
+  assert.ok(Search.evaluate({ ...ep, ep: null }) - Search.evaluate(ep) > 400);
+  // Crazyhouse: a pawn dropped on the first of two moves waits a ply, and White's king gets to the new queen.
+  const zh = TM.fromBoard(boardOf({ a2: 'bp', d1: 'wk', h8: 'bk' }), 2, null, null, { variant: 'crazyhouse' });
+  assert.ok(Search.evaluate({ ...zh, dropped: sq('a2') }) - Search.evaluate({ ...zh, dropped: null }) > 400);
+});
+
+test('king of the hill: a king with a safe way to the centre is ahead in the race', () => {
+  const koth = (pieces) => Search.evaluate(TM.fromBoard(boardOf(pieces), 0, null, null, { variant: 'koth' }));
+  // Same material; only whether the black rooks cover the 4th and 5th ranks.
+  const free = koth({ d3: 'wk', h8: 'bk', a7: 'br', a6: 'br' });
+  const guarded = koth({ d3: 'wk', h8: 'bk', a4: 'br', a5: 'br' });
+  assert.ok(free - guarded > 150, `${free} vs ${guarded}`);
+  // The kings may not end a turn within two squares: on d3 and f6 neither can reach the centre.
+  assert.strictEqual(koth({ d3: 'wk', f6: 'bk' }), 0);
+});
+
 test('the bot plays every variant, within its time', () => {
   for (const variant of Object.keys(TM.VARIANTS)) {
     for (const level of ['easy', 'expert']) {
@@ -927,6 +957,36 @@ test('search key: crazyhouse hands 11+1 and 1+11 pawns are different positions',
   const a = TM.fromBoard(board, 96, null, null, { variant: 'crazyhouse', hands: { w: { p: 11 }, b: { p: 1 } } });
   const b = TM.fromBoard(board, 96, null, null, { variant: 'crazyhouse', hands: { w: { p: 1 }, b: { p: 11 } } });
   assert.notStrictEqual(Search.keyOf(a), Search.keyOf(b));
+});
+
+test('search key: different positions never share a key, the same position always does', () => {
+  // Everything a position is made of, spelled out.
+  const full = (s) => JSON.stringify([s.board, s.ply, s.castle, s.ep && [s.ep.sq, s.ep.side], s.hands, s.promoted, s.dropped, s.race]);
+  for (const variant of ['standard', 'crazyhouse', 'koth', 'horde', 'racing']) {
+    const byKey = new Map(), byFull = new Map();
+    const walk = (s, depth) => {
+      const key = Search.keyOf(s) + '/' + Search.keyCheck, f = full(s);
+      assert.strictEqual(byKey.get(key) ?? f, f, `${variant}: two positions share a key`);
+      assert.strictEqual(byFull.get(f) ?? key, key, `${variant}: one position, two keys`);
+      byKey.set(key, f); byFull.set(f, key);
+      if (depth && !s.winner) for (const m of TM.legalMoves(s)) walk(TM.makeMove(s, m), depth - 1);
+    };
+    walk(TM.initialState({ variant }), 3);
+    assert.ok(byKey.size > 1000, `${variant}: ${byKey.size} positions`);
+  }
+  // Enough boards that a key with only 32 bits of variety (as from a linear
+  // random generator) would put some on one key: 300,000 random ones.
+  const P = ['wp', 'wn', 'wb', 'wr', 'wq', 'wk', 'bp', 'bn', 'bb', 'br', 'bq', 'bk'];
+  let seed = 7;
+  const rnd = (n) => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return (seed >>> 8) % n; };
+  const boards = new Map();
+  for (let n = 0; n < 300_000; n++) {
+    const board = new Array(64).fill(null);
+    for (let k = 2 + rnd(5); k > 0; k--) board[rnd(64)] = P[rnd(12)];
+    const key = Search.keyOf({ board, ply: 0, castle: { w: {}, b: {} }, ep: null }) + '/' + Search.keyCheck, f = board.join();
+    assert.strictEqual(boards.get(key) ?? f, f, 'two random boards share a key');
+    boards.set(key, f);
+  }
 });
 
 test('fog bot: seeing the enemy king off its home square ends its castling rights', () => {

@@ -250,9 +250,13 @@ export function isInCheck(board, side) {
   return k >= 0 && isAttacked(board, k, other(side));
 }
 
+// How close (in king steps) the kings may not be when a turn ends. Alternating
+// turns (testing only): normal chess's adjacency rule.
+export const kingGap = () => (alternate ? 1 : KING_GAP);
+
 function kingsTooClose(w, b) {
   if (w < 0 || b < 0) return false;
-  return Math.max(Math.abs((w >> 3) - (b >> 3)), Math.abs((w & 7) - (b & 7))) <= (alternate ? 1 : KING_GAP); // alternating turns: only normal chess's adjacency rule
+  return Math.max(Math.abs((w >> 3) - (b >> 3)), Math.abs((w & 7) - (b & 7))) <= kingGap();
 }
 
 // ---------- States ----------
@@ -494,13 +498,13 @@ function castleMoves(state, side, from, out) {
   }
 }
 
-function dropMoves(state, side, out) {
+function dropMoves(state, side, out, targets) {
   const hand = state.hands[side];
   for (const type of HAND_TYPES) {
     if (!hand[type]) continue;
     const piece = side + type;
     for (let to = 0; to < 64; to++) {
-      if (state.board[to]) continue;
+      if (state.board[to] || (targets && !targets[to])) continue;
       if (type === 'p' && (to >> 3 === 0 || to >> 3 === 7)) continue;
       const m = makeMoveObj(dropFrom(type), to, piece);
       m.drop = type;
@@ -526,11 +530,35 @@ function pieceMoves(state, side, from, out, tactical) {
   }
 }
 
-function pseudoMoves(state, side, tactical = false) {
+function pseudoMoves(state, side, tactical = false, dropTargets) {
   const out = [];
   for (let from = 0; from < 64; from++) pieceMoves(state, side, from, out, tactical);
-  if (!tactical && state.hands) dropMoves(state, side, out);
+  if (!tactical && state.hands) dropMoves(state, side, out, dropTargets);
   return out;
+}
+
+// A drop can evade check only by blocking a single sliding checker.
+function dropEvasions(board, king, enemy) {
+  const targets = new Uint8Array(64);
+  const pawn = enemy + 'p', knight = enemy + 'n', enemyKing = enemy + 'k';
+  for (const sq of PAWN_SOURCES[enemy][king]) if (board[sq] === pawn) return targets;
+  for (const sq of KNIGHT_TARGETS[king]) if (board[sq] === knight) return targets;
+  for (const sq of KING_TARGETS[king]) if (board[sq] === enemyKing) return targets;
+  let checks = 0;
+  const rays = SLIDER_RAYS[king];
+  for (let i = 0; i < rays.length; i++) {
+    const ray = rays[i];
+    for (let j = 0; j < ray.length; j++) {
+      const p = board[ray[j]];
+      if (!p) continue;
+      if (p[0] === enemy && (p[1] === 'q' || p[1] === (i < ROOK_DIRS.length ? 'r' : 'b'))) {
+        if (++checks > 1) { targets.fill(0); return targets; }
+        for (let k = 0; k < j; k++) targets[ray[k]] = 1;
+      }
+      break;
+    }
+  }
+  return targets;
 }
 
 // Legal = taking the king, or the mover moves again next ply, or the position
@@ -543,7 +571,7 @@ function legalityTest(state) {
   if (rules.fog) return () => true;
   if (rules.race) {
     return (m) => {
-      const { board } = applyMove(state, m);
+      const board = boardAfterMove(state, m);
       return !isInCheck(board, 'w') && !isInCheck(board, 'b');
     };
   }
@@ -562,7 +590,7 @@ function legalityTest(state) {
     const dr = (sq >> 3) - (king >> 3), dc = (sq & 7) - (king & 7);
     return dr === 0 || dc === 0 || Math.abs(dr) === Math.abs(dc);
   };
-  return (m) => {
+  const test = (m) => {
     if (m.captured?.[1] === 'k') return true;
     if (safe && (m.drop || (m.piece[1] !== 'k' && !m.ep && !inLine(m.from)))) return true;
     // In check, a drop can only help by blocking, on a line from the king.
@@ -571,11 +599,13 @@ function legalityTest(state) {
     if (kingsTooClose(nextKing, enemyKing)) return false;
     return nextKing < 0 || !isAttacked(boardAfterMove(state, m), nextKing, enemy);
   };
+  if (inCheck && state.hands) test.dropTargets = dropEvasions(state.board, king, enemy);
+  return test;
 }
 
 export function legalMoves(state) {
   if (state.winner) return [];
-  if (!state.moves) state.moves = pseudoMoves(state, sideAt(state.ply)).filter(legalityTest(state)); // cached
+  if (!state.moves) { const legal = legalityTest(state); state.moves = pseudoMoves(state, sideAt(state.ply), false, legal.dropTargets).filter(legal); } // cached
   return state.moves;
 }
 
@@ -592,7 +622,7 @@ function hasLegalMove(state) {
   }
   if (!state.hands) return false;
   const drops = [];
-  dropMoves(state, side, drops);
+  dropMoves(state, side, drops, legal.dropTargets);
   return drops.some(legal);
 }
 
