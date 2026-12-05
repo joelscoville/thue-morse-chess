@@ -8,8 +8,8 @@
 //     start: a Chess960 position number, or null for the usual back rank,
 //     clock: { base, inc } | null and times: { w, b } (ms left; clocked games),
 //     moves: [[from, to], ...], result: null | { winner, reason },
-//     reviewVersion: number | undefined,
-//     evals: [{ score, playedScore, best, depth, provisional, settled, pass }] | undefined }
+//     reviewedWith: string | undefined, // review version and engine commit (review.js)
+//     evals: [{ score, playedScore, best, depth, provisional, settled, pass, reach? }] | undefined }
 
 const GAMES = 'tmchess.games';
 const PREFS = 'tmchess.prefs';

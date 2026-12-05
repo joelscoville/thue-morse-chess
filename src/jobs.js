@@ -1,7 +1,7 @@
 // Engine work that runs off the main thread: the bot's move and game review.
 // Each job gets its own worker, so cancelling a job just ends its worker.
 
-import { replay, rulesOf, upcomingRuns, makeMove, legalMoves } from './engine.js';
+import { replay, rulesOf, upcomingRuns, makeMove, legalMoves, sideAt } from './engine.js';
 import { gradeMoves } from './classify.js';
 import { chooseMove, chooseFogMove, analyse, isMateScore } from './search.js';
 
@@ -18,7 +18,9 @@ export const PASSES = [
 // A pass's `nodes` (positions searched) is only a safety net for a position
 // that explodes: a depth it cuts off is dropped.
 // A grade that stays the same for this many depths in a row, counted from one
-// ply past the reply, is settled: it isn't searched again.
+// ply past the reply, is settled: it isn't searched again. Depths count by
+// where their search ends (searchHorizon): two that end on the same ply are
+// one look, not two.
 const STABLE_DEPTHS = 3;
 // A safety net too, for a search far slower than expected.
 const TIME_CAP_MS = 30_000;
@@ -30,11 +32,13 @@ const MAIN_THREAD_TIME_SCALE = 1 / 3;
 // One position's evaluation: { score, playedScore, best, depth, provisional,
 // settled, pass }. `provisional`: too shallow to grade (the reply wasn't seen).
 // `settled`: no further pass would change it (an only move, a forced mate,
-// a grade stable over several depths, or the last pass's depth reached).
+// a grade stable over several depths, the last pass's depth reached, or the
+// last pass cut short by its node cap, which would cut it short again).
 // `pass`: the pass it counts as done for; one cut short by the clock (a slow
 // device) counts as the pass before, so it is tried again next time.
 // `beyond`: the depth an earlier pass reached; the grade only counts as
-// stable past it, so a re-search can't settle on a shallower answer.
+// stable past where that search ended, so a re-search can't settle on a
+// shallower (or no deeper) answer.
 // `tt`: a position cache shared across one game's review.
 export function reviewPosition(state, played, { pass = PASSES.length - 1, beyond = 0, timeMs = TIME_CAP_MS, tt } = {}) {
   const runs = upcomingRuns(state.ply, 4);
@@ -46,10 +50,18 @@ export function reviewPosition(state, played, { pass = PASSES.length - 1, beyond
   if (played) {
     const after = makeMove(state, played);
     const kinds = [];
+    let lastHorizon = -1;
     enough = (r) => {
       if (r.depth <= replyDepth) return false;
-      kinds.push(gradeMoves([state, after], [{ score: r.score, playedScore: r.playedScore }])[0]?.kind);
-      sure = r.depth > beyond && kinds.length >= STABLE_DEPTHS &&
+      const kind = gradeMoves([state, after], [{ score: r.score, playedScore: r.playedScore }])[0]?.kind;
+      // A depth that ends on the same ply as the one before (a search that
+      // stops where the mover moves again goes one ply on) is no new look:
+      // it replaces that depth's grade rather than counting as another.
+      const horizon = searchHorizon(state.ply, r.depth);
+      if (horizon === lastHorizon) kinds[kinds.length - 1] = kind;
+      else kinds.push(kind);
+      lastHorizon = horizon;
+      sure = horizon > searchHorizon(state.ply, beyond) && kinds.length >= STABLE_DEPTHS &&
         kinds.slice(-STABLE_DEPTHS).every((k) => k === kinds[kinds.length - 1]);
       return sure;
     };
@@ -59,7 +71,10 @@ export function reviewPosition(state, played, { pass = PASSES.length - 1, beyond
     depth, timeMs, nodes: PASSES[pass].nodes, qDepth: drops ? 3 : undefined, played, tt, reduce: true, enough,
   });
   const resolved = isMateScore(result.score) && isMateScore(result.playedScore);
-  const settled = !played || resolved || sure || (last && result.depth >= depth) || legalMoves(state).length === 1;
+  // The last pass cut short by its node cap (not the clock) would be cut
+  // short the same way next time: nothing further to search.
+  const capped = last && !result.timedOut && result.depth < depth;
+  const settled = !played || resolved || sure || (last && result.depth >= depth) || capped || legalMoves(state).length === 1;
   return {
     score: result.score,
     playedScore: result.playedScore,
@@ -69,6 +84,60 @@ export function reviewPosition(state, played, { pass = PASSES.length - 1, beyond
     settled,
     pass: result.timedOut && !settled ? pass - 1 : pass,
   };
+}
+
+// The ply a search of `depth` from `ply` ends on: the search doesn't stop
+// where the side to move moves again, but goes one ply on (search.js). The
+// nominal end: reductions shorten some lines, and the capture search past it
+// lengthens others.
+function searchHorizon(ply, depth) {
+  const end = ply + depth;
+  return sideAt(end) === sideAt(end + 1) ? end + 1 : end;
+}
+
+// Neighbouring positions checked against each other: a move's score is the
+// score of the position it leads to. That position was searched on its own,
+// and if deeper than this move's search saw it (that search reached it one
+// ply short of its own depth) its score is the better one. `reach`: how deep
+// a score has been seen, counting what later positions passed back. Merely as
+// deep isn't enough: tested against Fairy-Stockfish, that version made king
+// of the hill and crazyhouse grades worse.
+// Going from the end back, it replaces the move's score. When the move was
+// also the engine's first choice the position's score follows, so a lost race
+// found later shows up earlier along the line; but if that made the move
+// worse, another move may now be the best one, so the position is marked
+// `recheck` and searched again (a real mistake must not hide behind "best").
+// A real mistake stops the chain: its position keeps the better move's score.
+// Each correction starts again from the position's own search (`own`, kept on
+// the first one), so a later, deeper look can move a score either way.
+// Returns the indices changed.
+export function reconcile(states, evals) {
+  const changed = [];
+  for (let i = states.length - 2; i >= 0; i--) {
+    const e = evals[i], f = evals[i + 1];
+    if (!e || !f || e.provisional || f.provisional) continue;
+    const reach = f.reach ?? f.depth;
+    const own = e.own ?? { score: e.score, playedScore: e.playedScore };
+    // Not deeper (any more: a correction further on may have been undone):
+    // the position's own search stands.
+    const deeper = reach >= e.depth;
+    const m = states[i + 1].last;
+    const first = e.best && e.best[0] === m.from && e.best[1] === m.to;
+    const white = sideAt(states[i].ply) === 'w';
+    const score = !deeper ? own.score : first ? f.score : (white ? Math.max : Math.min)(own.score, f.score);
+    // `reach` grows only when the position's own score now comes from the deeper search.
+    const next = { ...e, own, playedScore: deeper ? f.score : own.playedScore, score, reach: deeper && score === f.score && score !== own.score ? Math.max(e.depth, reach + 1) : e.depth };
+    if (next.reach === e.depth) delete next.reach; // unset means its own depth
+    delete next.recheck;
+    if (deeper && first && (white ? f.score < own.score : f.score > own.score)) next.recheck = true;
+    if (next.score === e.score && next.playedScore === e.playedScore && (next.reach ?? e.depth) === (e.reach ?? e.depth) && next.recheck === e.recheck) continue;
+    // A changed grade, or a position to recheck, is searched again by the next pass.
+    const kind = (x) => gradeMoves([states[i], states[i + 1]], [x])[0]?.kind;
+    if (next.recheck || kind(next) !== kind(e)) next.settled = false;
+    evals[i] = next;
+    changed.push(i);
+  }
+  return changed;
 }
 
 // Which moves to refine first: ungraded ones, then the worst graded (a wrong
@@ -106,7 +175,21 @@ export function* replies(job) {
         evals[i] = before && before.depth > now.depth ? { ...before, pass: now.pass } : now;
         yield { index: i, ...evals[i] };
       }
+      // Only after a pass that searched something: nothing else is new.
+      if (todo.length) for (const i of reconcile(states, evals).reverse()) yield { index: i, ...evals[i] };
     }
+    // After the last pass nothing would search the positions to recheck: do
+    // it here, once, at that pass's depth, and check the neighbours again.
+    // (What that check flags in turn waits for the next time the review opens.)
+    const recheck = states.map((_, i) => i).filter((i) => evals[i]?.recheck);
+    for (const i of recheck) {
+      const before = evals[i];
+      const now = reviewPosition(states[i], states[i + 1]?.last, { pass: passes - 1, beyond: before.depth, timeMs, tt });
+      // As in the passes, a deeper earlier search stands.
+      evals[i] = before.depth > now.depth ? { ...before, recheck: undefined } : now;
+      yield { index: i, ...evals[i] };
+    }
+    if (recheck.length) for (const i of reconcile(states, evals).reverse()) yield { index: i, ...evals[i] };
     yield { done: true };
   }
 }

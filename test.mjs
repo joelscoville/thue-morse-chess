@@ -4,7 +4,7 @@ import * as TM from './src/engine.js';
 import * as Search from './src/search.js';
 import { san } from './src/notation.js';
 import { accuracy, gradeMoves } from './src/classify.js';
-import { reviewPosition, replies } from './src/jobs.js';
+import { reviewPosition, replies, reconcile } from './src/jobs.js';
 import { formatClock, clockFor, clockLabel } from './src/clock.js';
 import { howItEnded, resultText } from './src/notation.js';
 
@@ -557,9 +557,65 @@ test('review: the first pass covers every position in order', () => {
   const moves = [[52, 36], [12, 28], [6, 21], [62, 45]];
   // The main thread does the first pass only.
   const out = [...replies({ type: 'review', moves, mainThread: true })];
-  assert.deepStrictEqual(out.map((r) => r.index ?? 'done'), [0, 1, 2, 3, 4, 'done']);
+  // Then any corrections from checking neighbours against each other.
+  assert.deepStrictEqual(out.slice(0, 5).map((r) => r.index), [0, 1, 2, 3, 4]);
+  assert.deepStrictEqual(out.at(-1), { done: true });
   assert.ok(out.slice(0, -1).every((r) => r.pass === 0));
   assert.equal(out[4].settled, true); // the final position has no move to grade
+});
+
+test('review: a later position corrects the move that led to it, back along the line', () => {
+  const moves = [[52, 36], [12, 28], [6, 21], [62, 45]];
+  const states = TM.replay(moves);
+  const at = (i, score, playedScore, first, depth = 6) => ({
+    score, playedScore, best: first ? [states[i + 1].last.from, states[i + 1].last.to] : [0, 1], depth, provisional: false, settled: true, pass: 2,
+  });
+  const won = Search.MATE - 20; // White wins
+  // In this turn order White moves at plies 0 and 3, Black at 1 and 2.
+  // Positions 3 and 2: the engine's own first choices. Position 4 (searched as
+  // deep) finds White's win, and it passes back through 3 and 2. Position 1's
+  // move (Black's) wasn't the first choice: it keeps its better move's score,
+  // and its move's score drops, so it now reads as a blunder (and is searched again).
+  const evals = [at(0, 40, 40, true), at(1, 40, 40, false), at(2, 40, 40, true), at(3, 40, 40, true), { score: won, playedScore: null, best: null, depth: 6, provisional: false, settled: true, pass: 2 }];
+  const changed = reconcile(states, evals);
+  assert.deepStrictEqual(changed, [3, 2, 1]);
+  assert.equal(evals[3].score, won);
+  assert.equal(evals[2].score, won);
+  assert.equal(evals[1].playedScore, won);
+  assert.equal(evals[1].score, 40);
+  assert.equal(evals[1].settled, false);
+  assert.equal(gradeMoves(states, evals)[1].kind, 'blunder');
+  // Black's first choice at position 2 got worse for Black: another move may
+  // be better now, so it is searched again rather than trusted as "best".
+  assert.equal(evals[2].recheck, true);
+  assert.equal(evals[3].recheck, undefined); // White's first choice got better
+  // Position 1 kept its own score, so how deep that score was seen didn't change.
+  assert.equal(evals[1].reach ?? evals[1].depth, 6);
+  assert.equal(evals[2].reach, 8);
+  assert.equal(evals[0].playedScore, 40); // position 1's own score didn't change
+  // A second, deeper look at position 4 moves the scores back: every
+  // correction starts from each position's own search, not the last correction.
+  evals[4] = { ...evals[4], score: 40, depth: 8 };
+  reconcile(states, evals);
+  assert.equal(evals[3].score, 40);
+  assert.equal(evals[1].playedScore, 40);
+  assert.equal(evals[1].score, 40);
+  assert.equal(gradeMoves(states, evals)[1].kind, 'best');
+  assert.equal(evals[2].recheck, undefined);
+  // A correction that is undone further on is undone here too, even where this
+  // position was searched deeper than the position after it now reaches.
+  const lines = [at(0, 40, 40, true), at(1, 40, 40, false), { ...at(2, 40, 40, true), depth: 8 }, at(3, 40, 40, true), { ...evals[4], score: won, depth: 9 }];
+  reconcile(states, lines);
+  assert.equal(lines[2].score, won);
+  lines[4] = { ...lines[4], score: 40, depth: 6 };
+  reconcile(states, lines);
+  assert.equal(lines[3].score, 40);
+  assert.equal(lines[2].score, 40);
+  assert.equal(lines[1].playedScore, 40);
+  // A shallower later search doesn't overrule a deeper one.
+  const shallow = [at(0, 30, 30, true), { ...evals[4], score: won, depth: 2 }];
+  shallow[0].depth = 9;
+  assert.deepStrictEqual(reconcile(states.slice(0, 2), shallow), []);
 });
 
 test('review: later passes refine only unsettled moves, the worst first', () => {
@@ -575,6 +631,37 @@ test('review: later passes refine only unsettled moves, the worst first', () => 
   // Carrying on from where a worker stopped: nothing settled is redone.
   const resumed = [...replies({ type: 'review', moves, evals: [settled, settled, settled, settled, settled] })];
   assert.deepStrictEqual(resumed, [{ done: true }]);
+});
+
+test('the attacked-squares map agrees with asking square by square', () => {
+  for (const variant of Object.keys(TM.VARIANTS)) {
+    let position = TM.initialState({ variant, start: 918 });
+    for (let i = 0; i < 40 && !position.winner; i++) {
+      for (const by of ['w', 'b']) {
+        const map = TM.attackMap(position.board, by);
+        for (let s = 0; s < 64; s++) assert.equal(!!map[s], TM.isAttacked(position.board, s, by), `${variant} ply ${i} ${by} ${TM.squareName(s)}`);
+      }
+      const moves = TM.legalMoves(position);
+      position = TM.makeMove(position, moves[(i * 13 + 5) % moves.length]);
+    }
+  }
+});
+
+test('review: a position marked for a recheck is searched again after the last pass', () => {
+  const moves = [[52, 36], [12, 28], [6, 21], [62, 45]];
+  const done = { score: 0, playedScore: 0, best: null, depth: 9, provisional: false, settled: true, pass: 0 };
+  // The main thread's last pass is its first; position 1 waits for a recheck.
+  const evals = [done, { ...done, settled: false, recheck: true, depth: 1 }, done, done, done];
+  const out = [...replies({ type: 'review', moves, evals, mainThread: true })];
+  assert.equal(out[0].index, 1);
+  assert.equal(out[0].recheck, undefined);
+  assert.ok(out[0].depth > 1);
+  // A deeper earlier result stands: only the flag goes.
+  const deep = [done, { ...done, settled: false, recheck: true, depth: 30 }, done, done, done];
+  const kept = [...replies({ type: 'review', moves, evals: deep, mainThread: true })];
+  assert.equal(kept[0].index, 1);
+  assert.equal(kept[0].depth, 30);
+  assert.equal(kept[0].recheck, undefined);
 });
 
 test('capture-only generation agrees with the full generator across variants', () => {
@@ -761,6 +848,36 @@ test('racing kings: on the first move of a pair, the other side may reply and dr
   assert.strictEqual(TM.makeMove(there, at(there, 'a7', 'b7')).winner, 'w');
 });
 
+test('passed pawns: one the king cannot catch counts nearly as a queen', () => {
+  const pawnRace = (bk) => Search.evaluate(TM.fromBoard(boardOf({ a5: 'wp', h1: 'wk', [bk]: 'bk' }), 0));
+  // White's pawn needs plies 0, 3 and 5. A king on d8 gets to a8 on ply 4; on e8 it is a ply short.
+  assert.ok(pawnRace('e8') - pawnRace('d8') > 400, `${pawnRace('e8')} vs ${pawnRace('d8')}`);
+  // A piece that can stop it: only the plain passed-pawn bonus.
+  const knight = Search.evaluate(TM.fromBoard(boardOf({ a5: 'wp', h1: 'wk', e8: 'bk', h7: 'bn' }), 0));
+  // (The difference is the knight's 380 and the 600 unstoppable bonus it takes away.)
+  assert.ok(pawnRace('e8') - knight > 380 + 400);
+  // A king that gets to a square on the way first: c4-b5-a6 takes it on ply 2, with Black's double move.
+  assert.ok(pawnRace('e8') - pawnRace('c4') > 400, `${pawnRace('e8')} vs ${pawnRace('c4')}`);
+  // Just double-stepped past a pawn that can take it en passant: not unstoppable.
+  const s = TM.fromBoard(boardOf({ a2: 'wp', d1: 'wk', h8: 'bk', b4: 'bp' }), 0);
+  const ep = TM.makeMove(s, findMove(s, 'a2', 'a4'));
+  assert.ok(ep.ep, 'the double step allows en passant');
+  assert.ok(Search.evaluate({ ...ep, ep: null }) - Search.evaluate(ep) > 400);
+  // Crazyhouse: a pawn dropped on the first of two moves waits a ply, and White's king gets to the new queen.
+  const zh = TM.fromBoard(boardOf({ a2: 'bp', d1: 'wk', h8: 'bk' }), 2, null, null, { variant: 'crazyhouse' });
+  assert.ok(Search.evaluate({ ...zh, dropped: sq('a2') }) - Search.evaluate({ ...zh, dropped: null }) > 400);
+});
+
+test('king of the hill: a king with a safe way to the centre is ahead in the race', () => {
+  const koth = (pieces) => Search.evaluate(TM.fromBoard(boardOf(pieces), 0, null, null, { variant: 'koth' }));
+  // Same material; only whether the black rooks cover the 4th and 5th ranks.
+  const free = koth({ d3: 'wk', h8: 'bk', a7: 'br', a6: 'br' });
+  const guarded = koth({ d3: 'wk', h8: 'bk', a4: 'br', a5: 'br' });
+  assert.ok(free - guarded > 150, `${free} vs ${guarded}`);
+  // The kings may not end a turn within two squares: on d3 and f6 neither can reach the centre.
+  assert.strictEqual(koth({ d3: 'wk', f6: 'bk' }), 0);
+});
+
 test('the bot plays every variant, within its time', () => {
   for (const variant of Object.keys(TM.VARIANTS)) {
     for (const level of ['easy', 'expert']) {
@@ -840,6 +957,36 @@ test('search key: crazyhouse hands 11+1 and 1+11 pawns are different positions',
   const a = TM.fromBoard(board, 96, null, null, { variant: 'crazyhouse', hands: { w: { p: 11 }, b: { p: 1 } } });
   const b = TM.fromBoard(board, 96, null, null, { variant: 'crazyhouse', hands: { w: { p: 1 }, b: { p: 11 } } });
   assert.notStrictEqual(Search.keyOf(a), Search.keyOf(b));
+});
+
+test('search key: different positions never share a key, the same position always does', () => {
+  // Everything a position is made of, spelled out.
+  const full = (s) => JSON.stringify([s.board, s.ply, s.castle, s.ep && [s.ep.sq, s.ep.side], s.hands, s.promoted, s.dropped, s.race]);
+  for (const variant of ['standard', 'crazyhouse', 'koth', 'horde', 'racing']) {
+    const byKey = new Map(), byFull = new Map();
+    const walk = (s, depth) => {
+      const key = Search.keyOf(s) + '/' + Search.keyCheck, f = full(s);
+      assert.strictEqual(byKey.get(key) ?? f, f, `${variant}: two positions share a key`);
+      assert.strictEqual(byFull.get(f) ?? key, key, `${variant}: one position, two keys`);
+      byKey.set(key, f); byFull.set(f, key);
+      if (depth && !s.winner) for (const m of TM.legalMoves(s)) walk(TM.makeMove(s, m), depth - 1);
+    };
+    walk(TM.initialState({ variant }), 3);
+    assert.ok(byKey.size > 1000, `${variant}: ${byKey.size} positions`);
+  }
+  // Enough boards that a key with only 32 bits of variety (as from a linear
+  // random generator) would put some on one key: 300,000 random ones.
+  const P = ['wp', 'wn', 'wb', 'wr', 'wq', 'wk', 'bp', 'bn', 'bb', 'br', 'bq', 'bk'];
+  let seed = 7;
+  const rnd = (n) => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return (seed >>> 8) % n; };
+  const boards = new Map();
+  for (let n = 0; n < 300_000; n++) {
+    const board = new Array(64).fill(null);
+    for (let k = 2 + rnd(5); k > 0; k--) board[rnd(64)] = P[rnd(12)];
+    const key = Search.keyOf({ board, ply: 0, castle: { w: {}, b: {} }, ep: null }) + '/' + Search.keyCheck, f = board.join();
+    assert.strictEqual(boards.get(key) ?? f, f, 'two random boards share a key');
+    boards.set(key, f);
+  }
 });
 
 test('fog bot: seeing the enemy king off its home square ends its castling rights', () => {
